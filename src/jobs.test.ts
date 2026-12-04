@@ -84,8 +84,14 @@ test('normalizeSshKeys refuses what the box must not take', () => {
 });
 
 test('normalizeSshKeys takes ecdsa-sha2-nistp256', () => {
-  const k = 'ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTY=';
+  const k = 'ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBHt7GpVzPt4+kVo4+9CGPk+wIaaZDudWGnoHtwR/EcQQPaQqUn4/HnOLlNohJjDLYMSwjzL7hkxYWsLX81tAiNE=';
   assert.deepEqual(normalizeSshKeys([k + ' me']), [k]);
+});
+
+test('normalizeSshKeys takes ecdsa-sha2-nistp384 and ecdsa-sha2-nistp521', () => {
+  const p384 = 'ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBIdXcrG70OPBH05TgwIFmC7Hh9kLC1pj+orv+iFBvwqxWTvJTMhUhOvclTkF1rW9V7OF+m3ALzHnqQ3twOj7uxnLuhGNv84fDKJp9gTTOLfQtrnZT+6LHKZF+LOxeXTEQQ==';
+  const p521 = 'ecdsa-sha2-nistp521 AAAAE2VjZHNhLXNoYTItbmlzdHA1MjEAAAAIbmlzdHA1MjEAAACFBAEWmD1VJvYj3EzGNF3rfXPr+6q1I2OGmhnFh+rTtGqt+M61Ke8fpouy0qkq4CH9EMbf0o+6yWXV3+3oC3TTM68MBwAF0YuVdaK8S6sk/9LhwWqFBXF5O+HVl09X5Yra2rdAMkYKduBc33+scc8pDRmyrwyV7kfAg6+AIcz677eFS65OFQ==';
+  assert.deepEqual(normalizeSshKeys([p384, p521]), [p384, p521]);
 });
 
 test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
@@ -103,6 +109,10 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
   };
   const blob = (...parts: Buffer[]) => Buffer.concat(parts).toString('base64');
   const ed = (key: Buffer, extra: Buffer[] = []) => 'ssh-ed25519 ' + blob(str('ssh-ed25519'), field(key), ...extra);
+  const rsa = (e: Buffer, n: Buffer, extra: Buffer[] = []) => 'ssh-rsa ' + blob(str('ssh-rsa'), field(e), field(n), ...extra);
+  const ec = (type: string, curve: string, pt: Buffer, extra: Buffer[] = []) =>
+    `${type} ` + blob(str(type), str(curve), field(pt), ...extra);
+  const point = (len: number, first = 0x04) => Buffer.concat([Buffer.from([first]), Buffer.alloc(len - 1, 1)]);
   for (const [why, v] of [
     ['a type string and nothing else', ['ssh-ed25519 ' + blob(str('ssh-ed25519'))]],
     ['an embedded type that differs from the declared type',
@@ -111,6 +121,16 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
     ['trailing bytes after the key', [ed(Buffer.alloc(32, 1), [field(Buffer.from([1]))])]],
     ['non-canonical base64', [ed(Buffer.alloc(32, 1)) + '=']],
     ['a truncated RSA blob', ['ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC0' + 'A'.repeat(300) + '=']],
+    ['an RSA key with no modulus', ['ssh-rsa ' + blob(str('ssh-rsa'), field(Buffer.from([1, 0, 1])))]],
+    ['an RSA key with an empty exponent', [rsa(Buffer.alloc(0), Buffer.alloc(128, 1))]],
+    ['an RSA key with an empty modulus', [rsa(Buffer.from([1, 0, 1]), Buffer.alloc(0))]],
+    ['an RSA key with a trailing field', [rsa(Buffer.from([1, 0, 1]), Buffer.alloc(128, 1), [field(Buffer.from([1]))])]],
+    ['an ECDSA key with no point', ['ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTY=']],
+    ['an ECDSA key naming the wrong curve', [ec('ecdsa-sha2-nistp256', 'nistp384', point(65))]],
+    ['an ECDSA point one byte short', [ec('ecdsa-sha2-nistp256', 'nistp256', point(64))]],
+    ['an ECDSA point that is not uncompressed', [ec('ecdsa-sha2-nistp256', 'nistp256', point(65, 0x03))]],
+    ['an ECDSA key with a trailing field', [ec('ecdsa-sha2-nistp256', 'nistp256', point(65), [field(Buffer.from([1]))])]],
+    ['a p384 key with a p256-length point', [ec('ecdsa-sha2-nistp384', 'nistp384', point(65))]],
   ] as const) assert.equal(normalizeSshKeys(v as unknown), null, why);
 });
 
