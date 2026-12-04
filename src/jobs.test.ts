@@ -64,7 +64,7 @@ test('jobFromBody: neither or both job shapes is null, and other keys are ignore
 
 test('normalizeSshKeys: comment, order, CRLF and duplicates do not change the key set', () => {
   const a = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGx1bWFueXJhbmRvbWJ5dGVzMTIzNDU2Nzg5MDEyMzQ1 edison@air\r\n';
-  const b = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC0' + 'A'.repeat(300) + '= x';
+  const b = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQC8yoPDCF7LDYWpIV2PQypz2RbO1JJfrmw6rbphmEcZ0CB0XT4dzM1RBfOIZ/LkcNdg+H6ZRBoJCmyMYPHuc8fKy0dPSFlcvYkco85F0NZJcaHSDAbG/X2Sf8ccb+qGRAb/8OsZqSi2qgw0OV5VK0pM3u7XIZCDoBuzJPxJGSNZHQ== x';
   const n1 = normalizeSshKeys([a, b, b]);
   const n2 = normalizeSshKeys([b.replace(' x', ''), a.trim()]);
   assert.deepEqual(n1, n2);
@@ -86,6 +86,32 @@ test('normalizeSshKeys refuses what the box must not take', () => {
 test('normalizeSshKeys takes ecdsa-sha2-nistp256', () => {
   const k = 'ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTY=';
   assert.deepEqual(normalizeSshKeys([k + ' me']), [k]);
+});
+
+test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
+  // A wire-format blob: length-prefixed strings, the first naming the key type.
+  const str = (s: string) => {
+    const b = Buffer.alloc(4 + Buffer.byteLength(s));
+    b.writeUInt32BE(Buffer.byteLength(s), 0);
+    b.write(s, 4);
+    return b;
+  };
+  const field = (b: Buffer) => {
+    const h = Buffer.alloc(4);
+    h.writeUInt32BE(b.length, 0);
+    return Buffer.concat([h, b]);
+  };
+  const blob = (...parts: Buffer[]) => Buffer.concat(parts).toString('base64');
+  const ed = (key: Buffer, extra: Buffer[] = []) => 'ssh-ed25519 ' + blob(str('ssh-ed25519'), field(key), ...extra);
+  for (const [why, v] of [
+    ['a type string and nothing else', ['ssh-ed25519 ' + blob(str('ssh-ed25519'))]],
+    ['an embedded type that differs from the declared type',
+      ['ssh-ed25519 ' + blob(str('ssh-rsa'), field(Buffer.alloc(32, 1)))]],
+    ['an ed25519 key field that is not 32 bytes', [ed(Buffer.alloc(31, 1))]],
+    ['trailing bytes after the key', [ed(Buffer.alloc(32, 1), [field(Buffer.from([1]))])]],
+    ['non-canonical base64', [ed(Buffer.alloc(32, 1)) + '=']],
+    ['a truncated RSA blob', ['ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQC0' + 'A'.repeat(300) + '=']],
+  ] as const) assert.equal(normalizeSshKeys(v as unknown), null, why);
 });
 
 test('jobFromBody: { home: { sshKeys } } is a home job and excludes the other two', () => {
