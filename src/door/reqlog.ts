@@ -40,8 +40,8 @@ function refererHost(h: string | undefined): string | undefined {
   }
 }
 
-/** A lease id is 32 lowercase hex (`LEASE_ID` in server.ts); anything that long is treated as one. */
-const LONG_HEX_SEGMENT = /^[0-9a-f]{32,}$/;
+/** A lease id is 32 hex (`LEASE_ID` in server.ts); anything that long is treated as one, in either case — an uppercase id lowercases back to the same bearer. */
+const LONG_HEX_SEGMENT = /^[0-9a-f]{32,}$/i;
 
 /** Replace a long hex path segment with `:id`, so a lease id never lands in the log. */
 export function redactPath(p: string): string {

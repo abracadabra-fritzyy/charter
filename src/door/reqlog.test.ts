@@ -57,19 +57,21 @@ test('a lease id in the path is redacted to :id, other segments are kept', async
     await fetch(`${base}/v1/leases/${lease}/ticks`, { method: 'POST' });
     await fetch(`${base}/v1/leases/${lease}/output/0`);
     await fetch(`${base}/v1/leases/${longHex}/receipt`);
+    await fetch(`${base}/v1/leases/${lease.toUpperCase()}/receipt`);
     await fetch(`${base}/v1/offers`);
     await fetch(`${base}/v1/hosts/abcdef0123456789`);
-    await settle(got, 6);
+    await settle(got, 7);
   });
   assert.deepEqual(got.map((e) => e.p), [
     '/v1/leases/:id/receipt',
     '/v1/leases/:id/ticks',
     '/v1/leases/:id/output/0',
     '/v1/leases/:id/receipt',
+    '/v1/leases/:id/receipt',
     '/v1/offers',
     '/v1/hosts/abcdef0123456789',
   ]);
-  assert.ok(!got.some((e) => e.p.includes(lease) || e.p.includes(longHex)));
+  assert.ok(!got.some((e) => e.p.includes(lease) || e.p.includes(lease.toUpperCase()) || e.p.includes(longHex)));
 });
 
 test('long paths and agents are cut, a bare request has no agent or referrer, and a bad referrer is dropped', async () => {
