@@ -282,8 +282,11 @@ function refusedForNow(deps: LoopDeps, mentionId: string): boolean {
  * tick resumes it with `until_id` instead of silently dropping the oldest mentions. Merely keeping the cursor
  * would not do: the next read starts at the newest page again and hits the same bound before the remainder.
  * When a retry stops the tick partway through a bounded page, the cursor instead stays after the last handled
- * mention, the window keeps the pre-page cursor as its read floor, and the ceiling stays at the last handled
- * mention — so the jump at the end of the window cannot skip the failed mention or the unprocessed tail.
+ * mention, the window keeps the pre-page cursor as its read floor, and the ceiling drops to the last handled
+ * mention — or to the pre-page cursor when nothing was handled yet — so the jump at the end of the window
+ * cannot skip the failed mention or the unprocessed tail. The same rule applies inside an already-open
+ * window: a stop there lowers the ceiling to the last mention handled in that tick, so the failed mention is
+ * retried by the plain read after the window closes instead of being jumped over.
  * A re-read mention is safe — a replied conversation is skipped by the reply gate, and a settled opt-in reports already bound.
  */
 export async function mentionTick(deps: LoopDeps): Promise<void> {
@@ -346,22 +349,22 @@ export async function mentionTick(deps: LoopDeps): Promise<void> {
     // The unread remainder sits below the oldest id read; the next tick resumes it with until_id instead
     // of re-reading the newest pages forever. When a retry stopped this tick partway, the cursor stays
     // after the last handled mention and the window keeps the pre-page cursor as its read floor, while
-    // the ceiling stays at the last handled mention — so the failed mention and the unprocessed tail are
-    // neither excluded by the resume bound nor skipped by the jump at the end of the window. A window
-    // already open keeps its floor and ceiling: the remainder below the new oldest id is still unread,
-    // and the ceiling already marks what is fully handled.
+    // the ceiling drops to the last handled mention — or to the pre-page cursor when nothing was handled
+    // yet — so the failed mention and the unprocessed tail are neither excluded by the resume bound nor
+    // skipped by the jump at the end of the window. The same rule applies inside an already-open window:
+    // a stop there lowers the ceiling to the last mention handled in that tick, so the failed mention is
+    // retried by the plain read after the window closes.
     const numeric = ordered.filter((m) => /^\d+$/.test(m.id));
     const oldest = numeric[0]?.id;
     const newest = numeric[numeric.length - 1]?.id ?? r.newestId;
     const freshWindow = st.mentionResumeUntil === undefined;
     const keptAt = stopped && lastHandledId !== undefined ? lastHandledId : cursorBefore;
     deps.state.update((s) => {
-      if (stopped && lastHandledId !== undefined) {
+      if (stopped) {
         if (oldest) s.mentionResumeUntil = oldest;
-        if (freshWindow) {
-          s.mentionResumeCeiling = lastHandledId;
-          if (cursorBefore !== undefined) s.mentionResumeSince = cursorBefore;
-        }
+        const ceiling = lastHandledId ?? cursorBefore;
+        if (ceiling !== undefined) s.mentionResumeCeiling = ceiling;
+        if (freshWindow && cursorBefore !== undefined) s.mentionResumeSince = cursorBefore;
       } else {
         s.mentionSinceId = cursorBefore;
         if (oldest) s.mentionResumeUntil = oldest;

@@ -347,19 +347,107 @@ test('an incomplete mentionTick keeps the cursor and resumes the older remainder
   assert.equal(s.mentionResumeCeiling, undefined);
 });
 
-test('a retry during an incomplete mentionTick keeps the cursor before the remainder', async () => {
-  const t = setup({ files: () => { throw new SyntaxError('Unexpected token in optins.json'); } });
+test('a retry before the first handled mention keeps the ceiling at the pre-page cursor', async () => {
+  let labelCalls = 0;
+  const flaky = fakeModel();
+  const model = {
+    ...flaky,
+    async json<T>(modelName: string, prompt: string, system?: string): Promise<T> {
+      if (prompt.startsWith('Label the mention')) {
+        labelCalls += 1;
+        if (labelCalls === 1) throw new Error('classify: 503');
+      }
+      return flaky.json<T>(modelName, prompt, system);
+    },
+  };
+  const t = setup({ model: model as Model });
   t.state.update((s) => {
     s.mentionsInitialized = true;
     s.mentionSinceId = '100';
   });
+  // Tick 1: classification of the first mention throws, so nothing is handled yet.
   t.x.setMentions({ mentions: [mention('302'), mention('301')], newestId: '302' }, false);
   await mentionTick(t.deps);
-  const s = t.state.get();
-  assert.equal(s.mentionSinceId, '100');
-  assert.equal(s.mentionResumeUntil, '301');
-  assert.equal(s.mentionResumeCeiling, '302');
   assert.equal(t.x.posts.length, 0);
+  const mid = t.state.get();
+  assert.equal(mid.mentionSinceId, '100');
+  assert.equal(mid.mentionResumeUntil, '301');
+  assert.equal(mid.mentionResumeCeiling, '100', 'ceiling falls back to the pre-page cursor when nothing was handled');
+  assert.equal(mid.mentionResumeSince, '100');
+
+  // Tick 2: the resume read handles the older remainder; the window closes at the ceiling.
+  t.x.setMentions({ mentions: [mention('102'), mention('101')], newestId: '102' }, true);
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.reads, ['100', '100']);
+  assert.deepEqual(t.x.untilReads, [undefined, '301']);
+  assert.deepEqual(t.x.posts.map((p) => p.replyTo), ['101', '102']);
+  const resumed = t.state.get();
+  assert.equal(resumed.mentionSinceId, '100', 'the cursor does not jump past the failed mentions');
+  assert.equal(resumed.mentionResumeUntil, undefined);
+  assert.equal(resumed.mentionResumeCeiling, undefined);
+  assert.equal(resumed.mentionResumeSince, undefined);
+
+  // Tick 3: a plain read retries the failed mention and the unprocessed tail.
+  t.x.setMentions({ mentions: [mention('302'), mention('301')], newestId: '302' }, true);
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.posts.map((p) => p.replyTo), ['101', '102', '301', '302']);
+  assert.equal(t.state.get().mentionSinceId, '302');
+});
+
+test('a retry inside an already-open window lowers the ceiling to the last handled mention', async () => {
+  let labelCalls = 0;
+  const flaky = fakeModel();
+  const model = {
+    ...flaky,
+    async json<T>(modelName: string, prompt: string, system?: string): Promise<T> {
+      if (prompt.startsWith('Label the mention')) {
+        labelCalls += 1;
+        if (labelCalls === 5) throw new Error('classify: 503');
+      }
+      return flaky.json<T>(modelName, prompt, system);
+    },
+  };
+  const t = setup({ model: model as Model });
+  t.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+  });
+  // Tick 1: the newest page is handled in full but stops at the page bound — the window opens.
+  t.x.setMentions({ mentions: [mention('303'), mention('302'), mention('301')], newestId: '303' }, false);
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.posts.map((p) => p.replyTo), ['301', '302', '303']);
+  const opened = t.state.get();
+  assert.equal(opened.mentionSinceId, '100');
+  assert.equal(opened.mentionResumeUntil, '301');
+  assert.equal(opened.mentionResumeCeiling, '303');
+  assert.equal(opened.mentionResumeSince, '100');
+
+  // Tick 2: the resume read handles 101, then classification of 102 throws; 202 is never reached.
+  t.x.setMentions({ mentions: [mention('202'), mention('102'), mention('101')], newestId: '202' }, false);
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.posts.map((p) => p.replyTo), ['301', '302', '303', '101']);
+  const mid = t.state.get();
+  assert.equal(mid.mentionSinceId, '101');
+  assert.equal(mid.mentionResumeUntil, '101');
+  assert.equal(mid.mentionResumeCeiling, '101', 'ceiling drops to the last handled mention, not the window newest');
+  assert.equal(mid.mentionResumeSince, '100');
+
+  // Tick 3: the resume read finds nothing older; the window closes at the lowered ceiling.
+  t.x.setMentions({ mentions: [], newestId: undefined }, true);
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.reads, ['100', '100', '100']);
+  assert.deepEqual(t.x.untilReads, [undefined, '301', '101']);
+  const resumed = t.state.get();
+  assert.equal(resumed.mentionSinceId, '101', 'the cursor does not jump past the failed mention');
+  assert.equal(resumed.mentionResumeUntil, undefined);
+  assert.equal(resumed.mentionResumeCeiling, undefined);
+  assert.equal(resumed.mentionResumeSince, undefined);
+
+  // Tick 4: a plain read retries the failed mention and the unprocessed tail.
+  t.x.setMentions({ mentions: [mention('202'), mention('102')], newestId: '202' }, true);
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.posts.map((p) => p.replyTo), ['301', '302', '303', '101', '102', '202']);
+  assert.equal(t.state.get().mentionSinceId, '202');
 });
 
 test('a temporary failure midway through an incomplete page keeps the failed mention above the cursor', async () => {
