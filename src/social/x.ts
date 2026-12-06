@@ -76,7 +76,23 @@ const BASE = 'https://api.x.com';
 interface MentionsBody {
   data?: { id: string; text: string; author_id: string; conversation_id: string; created_at: string }[];
   includes?: { users?: { id: string; username: string }[] };
-  meta?: { newest_id?: string };
+  meta?: { newest_id?: string; oldest_id?: string; result_count?: number; next_token?: string };
+}
+
+/**
+ * How many mentions pages one `mentions` call walks at most. Every returned post is charged as a read
+ * ($0.005), 100 per page, so a tick's read costs at most about $1.50; the day's spend cap still gates the read.
+ * A call that stops here reports `complete: false`, so the caller can resume the older remainder on a later
+ * tick instead of silently dropping it.
+ */
+export const MENTIONS_MAX_PAGES = 3;
+
+/** One `mentions` read: every page up to the bound, oldest page last. */
+export interface MentionsPage {
+  mentions: Mention[];
+  newestId?: string;
+  /** False when the page bound stopped the walk with a next page still unread. */
+  complete: boolean;
 }
 
 export class XClient {
@@ -115,25 +131,44 @@ export class XClient {
     await this.call('DELETE', `/2/tweets/${encodeURIComponent(id)}`);
   }
 
-  async mentions(sinceId?: string): Promise<{ mentions: Mention[]; newestId?: string }> {
-    const q: Record<string, string> = {
-      'tweet.fields': 'conversation_id,created_at,author_id',
-      expansions: 'author_id',
-      'user.fields': 'username',
-      max_results: '100',
-    };
-    if (sinceId) q.since_id = sinceId;
-    const r = (await this.call('GET', `/2/users/${encodeURIComponent(this.keys.userId)}/mentions`, q)) as MentionsBody;
-    const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
-    const mentions = (r.data ?? []).map((t) => ({
-      id: t.id,
-      text: t.text,
-      authorId: t.author_id,
-      authorHandle: handles.get(t.author_id) ?? '',
-      conversationId: t.conversation_id,
-      createdAt: Date.parse(t.created_at),
-    }));
-    return { mentions, newestId: r.meta?.newest_id };
+  /**
+   * The account's mentions newer than `sinceId` (and older than `untilId`, when given), newest first from X.
+   * Follows `meta.next_token` until the pages run out or `MENTIONS_MAX_PAGES` is reached; a short page is not
+   * the end — only a missing next token is. `complete` is false when the bound stopped the walk, so the caller
+   * knows an older remainder is still unread.
+   */
+  async mentions(sinceId?: string, opts: { untilId?: string; maxPages?: number } = {}): Promise<MentionsPage> {
+    const maxPages = opts.maxPages ?? MENTIONS_MAX_PAGES;
+    const all: Mention[] = [];
+    let newestId: string | undefined;
+    let token: string | undefined;
+    for (let page = 0; page < maxPages; page++) {
+      const q: Record<string, string> = {
+        'tweet.fields': 'conversation_id,created_at,author_id',
+        expansions: 'author_id',
+        'user.fields': 'username',
+        max_results: '100',
+      };
+      if (sinceId) q.since_id = sinceId;
+      if (opts.untilId) q.until_id = opts.untilId;
+      if (token) q.pagination_token = token;
+      const r = (await this.call('GET', `/2/users/${encodeURIComponent(this.keys.userId)}/mentions`, q)) as MentionsBody;
+      const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
+      for (const t of r.data ?? []) {
+        all.push({
+          id: t.id,
+          text: t.text,
+          authorId: t.author_id,
+          authorHandle: handles.get(t.author_id) ?? '',
+          conversationId: t.conversation_id,
+          createdAt: Date.parse(t.created_at),
+        });
+      }
+      if (page === 0) newestId = r.meta?.newest_id;
+      token = r.meta?.next_token;
+      if (!token) return { mentions: all, newestId, complete: true };
+    }
+    return { mentions: all, newestId, complete: false };
   }
 
   /**

@@ -153,6 +153,23 @@ test('mentionsInitialized: a wrong type falls back, and a file from before the f
   assert.equal(new StateStore(f, () => D1).get().mentionsInitialized, false);
 });
 
+test('mention resume fields survive a reload, and a wrong type falls back to unset', () => {
+  const d = dir();
+  const f = join(d, 'state.json');
+  const st = new StateStore(f, () => D1);
+  st.update((s) => {
+    s.mentionSinceId = '100';
+    s.mentionResumeUntil = '301';
+    s.mentionResumeCeiling = '303';
+  });
+  assert.equal(st.get().mentionResumeUntil, '301');
+  assert.equal(st.get().mentionResumeCeiling, '303');
+  assert.equal(new StateStore(f, () => D1).get().mentionResumeUntil, '301');
+  writeFileSync(f, JSON.stringify({ mentionResumeUntil: 301, mentionResumeCeiling: [], day: '2026-11-24' }));
+  assert.equal(new StateStore(f, () => D1).get().mentionResumeUntil, undefined);
+  assert.equal(new StateStore(f, () => D1).get().mentionResumeCeiling, undefined);
+});
+
 test('daily defaults when absent and keeps a stored value', () => {
   const dir = mkdtempSync(join(tmpdir(), 'social-state-daily-'));
   const file = join(dir, 'state.json');

@@ -7,7 +7,7 @@ import { handleMention, type LoopDeps } from './replies.js';
 import type { Sources } from './sources.js';
 import type { LogRow, SocialState } from './state.js';
 import { HEARTBEAT_MAX_AGE_MS } from './telegram.js';
-import { costOf, type Mention } from './x.js';
+import { costOf, MENTIONS_MAX_PAGES, type Mention } from './x.js';
 
 export const EVENT_TICK_MS = 5 * 60_000;
 export const MENTION_TICK_MS = 10 * 60_000;
@@ -276,13 +276,19 @@ function refusedForNow(deps: LoopDeps, mentionId: string): boolean {
  * mention, oldest first, goes through `handleMention`, and the since id moves past it. A block that starts
  * mid-tick, or a publish refused as paused, kill switch offline or spend cap, stops the tick with the cursor
  * before that mention.
+ *
+ * A read that stops at the page bound (`complete` false) leaves the cursor before the unread remainder and
+ * remembers the window in `mentionResumeUntil` / `mentionResumeCeiling`, so a later tick resumes it with
+ * `until_id` instead of silently dropping the oldest mentions. Merely keeping the cursor would not do: the
+ * next read starts at the newest page again and hits the same bound before the remainder. A re-read mention
+ * is safe — a replied conversation is skipped by the reply gate, and a settled opt-in reports already bound.
  */
 export async function mentionTick(deps: LoopDeps): Promise<void> {
   const now = deps.now();
   if (await blocked(deps, now)) return;
 
   const st = deps.state.get();
-  const r = await deps.x.mentions(st.mentionSinceId);
+  const r = await deps.x.mentions(st.mentionSinceId, { untilId: st.mentionResumeUntil });
   deps.state.update((s) => void (s.spendUsdToday += costOf('read', { count: r.mentions.length })));
 
   if (!st.mentionsInitialized) {
@@ -292,6 +298,10 @@ export async function mentionTick(deps: LoopDeps): Promise<void> {
       if (newest) s.mentionSinceId = newest;
       s.mentionsInitialized = true;
     });
+    if (!r.complete) {
+      // History before this first read is dropped by design (R16); say so instead of losing it silently.
+      log(deps, { at: now, kind: 'error', text: `first mentions read hit the ${MENTIONS_MAX_PAGES}-page bound: only the newest ${r.mentions.length} mentions were seen, older ones were not read` });
+    }
     return;
   }
 
@@ -300,16 +310,51 @@ export async function mentionTick(deps: LoopDeps): Promise<void> {
     const y = idNum(b.id);
     return x === y ? a.createdAt - b.createdAt : x < y ? -1 : 1;
   });
+  const cursorBefore = st.mentionSinceId;
+  let stopped = false;
   for (const m of ordered) {
-    if (await blocked(deps, deps.now())) return;
+    if (await blocked(deps, deps.now())) {
+      stopped = true;
+      break;
+    }
     const result = await handleMention(deps, m);
     // Config files or door data unreadable, or a model call that threw: read this mention again next tick.
-    if (result === 'retry') return;
+    if (result === 'retry') {
+      stopped = true;
+      break;
+    }
     // A pause, dead kill switch, spend cap or Gemini cap that landed during this mention: keep the cursor before it.
     // Any cap now in force counts, so a mention left silent by a refused Gemini call is read again tomorrow.
-    if (result !== 'replied' && (refusedForNow(deps, m.id) || (await blocked(deps, deps.now())))) return;
+    if (result !== 'replied' && (refusedForNow(deps, m.id) || (await blocked(deps, deps.now())))) {
+      stopped = true;
+      break;
+    }
     deps.state.update((s) => {
       if (s.mentionSinceId === undefined || idNum(m.id) > idNum(s.mentionSinceId)) s.mentionSinceId = m.id;
+    });
+  }
+
+  if (!r.complete) {
+    // The unread remainder sits below the oldest id read; the cursor stays before it and the window is
+    // remembered, so the next tick resumes with until_id instead of re-reading the newest pages forever.
+    const numeric = ordered.filter((m) => /^\d+$/.test(m.id));
+    const oldest = numeric[0]?.id;
+    const newest = numeric[numeric.length - 1]?.id ?? r.newestId;
+    deps.state.update((s) => {
+      s.mentionSinceId = cursorBefore;
+      if (oldest) s.mentionResumeUntil = oldest;
+      if (newest && !s.mentionResumeCeiling) s.mentionResumeCeiling = newest;
+    });
+    log(deps, { at: now, kind: 'error', text: `mentions read hit the ${MENTIONS_MAX_PAGES}-page bound: cursor kept at ${cursorBefore ?? 'start'}, resuming before ${oldest ?? 'the oldest read mention'}` });
+    return;
+  }
+  if (stopped) return;
+  if (st.mentionResumeUntil !== undefined) {
+    // The resumed window is fully processed: the cursor jumps to the newest id seen when the window opened.
+    deps.state.update((s) => {
+      if (st.mentionResumeCeiling) s.mentionSinceId = st.mentionResumeCeiling;
+      s.mentionResumeUntil = undefined;
+      s.mentionResumeCeiling = undefined;
     });
   }
 }

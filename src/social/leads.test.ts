@@ -70,7 +70,7 @@ function setup(o: { model?: Model; files?: () => ConfigFiles; results?: Record<s
   const x = {
     async post(text: string) { posts.push(text); return '1'; },
     async delete() {},
-    async mentions() { return { mentions: [] }; },
+    async mentions() { return { mentions: [], complete: true }; },
     async search(query: string, sinceId?: string) { searches.push({ query, sinceId }); return results[query] ?? { posts: [] }; },
   };
   const model = (o.model ?? fakeModel()) as Model & { prompts: string[] };

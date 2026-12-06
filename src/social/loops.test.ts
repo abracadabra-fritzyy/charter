@@ -60,21 +60,26 @@ function fakeTg(): Telegram & { sent: string[] } {
 function fakeX() {
   const posts: { text: string; replyTo?: string }[] = [];
   const reads: (string | undefined)[] = [];
+  const untilReads: (string | undefined)[] = [];
   let next: { mentions: Mention[]; newestId?: string } = { mentions: [] };
+  let nextComplete = true;
   return {
     posts,
     reads,
-    setMentions(m: { mentions: Mention[]; newestId?: string }) {
+    untilReads,
+    setMentions(m: { mentions: Mention[]; newestId?: string }, complete = true) {
       next = m;
+      nextComplete = complete;
     },
     async post(text: string, replyTo?: string) {
       posts.push({ text, replyTo });
       return String(1900000000000000000n + BigInt(posts.length));
     },
     async delete() {},
-    async mentions(sinceId?: string) {
+    async mentions(sinceId?: string, opts?: { untilId?: string }) {
       reads.push(sinceId);
-      return next;
+      untilReads.push(opts?.untilId);
+      return { ...next, complete: nextComplete };
     },
   };
 }
@@ -313,6 +318,59 @@ test('a later mentionTick replies oldest first and advances the since id', async
   assert.deepEqual(t.x.reads, ['100']);
   assert.deepEqual(t.x.posts.map((p) => p.replyTo), ['200', '300']);
   assert.equal(t.state.get().mentionSinceId, '300');
+});
+
+test('an incomplete mentionTick keeps the cursor and resumes the older remainder on the next tick', async () => {
+  const t = setup({});
+  t.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+  });
+  // Tick 1: the newest mentions arrive, but the read stops at the page bound.
+  t.x.setMentions({ mentions: [mention('303'), mention('302'), mention('301')], newestId: '303' }, false);
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.posts.map((p) => p.replyTo), ['301', '302', '303']);
+  const mid = t.state.get();
+  assert.equal(mid.mentionSinceId, '100', 'cursor stays before the unprocessed remainder');
+  assert.equal(mid.mentionResumeUntil, '301');
+  assert.equal(mid.mentionResumeCeiling, '303');
+  assert.ok(mid.log.some((r) => r.kind === 'error' && /page bound/.test(r.text)));
+
+  // Tick 2: the resume read is bounded above by the oldest id already handled.
+  t.x.setMentions({ mentions: [mention('102'), mention('101')], newestId: '102' }, true);
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.untilReads, [undefined, '301']);
+  assert.deepEqual(t.x.posts.map((p) => p.replyTo), ['301', '302', '303', '101', '102']);
+  const s = t.state.get();
+  assert.equal(s.mentionSinceId, '303', 'cursor jumps to the ceiling once the window is done');
+  assert.equal(s.mentionResumeUntil, undefined);
+  assert.equal(s.mentionResumeCeiling, undefined);
+});
+
+test('a retry during an incomplete mentionTick keeps the cursor before the remainder', async () => {
+  const t = setup({ files: () => { throw new SyntaxError('Unexpected token in optins.json'); } });
+  t.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+  });
+  t.x.setMentions({ mentions: [mention('302'), mention('301')], newestId: '302' }, false);
+  await mentionTick(t.deps);
+  const s = t.state.get();
+  assert.equal(s.mentionSinceId, '100');
+  assert.equal(s.mentionResumeUntil, '301');
+  assert.equal(s.mentionResumeCeiling, '302');
+  assert.equal(t.x.posts.length, 0);
+});
+
+test('an incomplete first mentionTick still stores the newest id and logs the bound', async () => {
+  const t = setup({});
+  t.x.setMentions({ mentions: [mention('202'), mention('201')], newestId: '202' }, false);
+  await mentionTick(t.deps);
+  const s = t.state.get();
+  assert.equal(s.mentionsInitialized, true);
+  assert.equal(s.mentionSinceId, '202');
+  assert.equal(t.x.posts.length, 0, 'first run replies to nothing');
+  assert.ok(s.log.some((r) => r.kind === 'error' && /page bound/.test(r.text)));
 });
 
 test('an empty first mentions read still initializes, so the next mention is answered', async () => {

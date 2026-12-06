@@ -10,6 +10,14 @@ export interface SocialState {
   /** Event id or reply key to failed X attempts. */
   attempts: Record<string, number>;
   mentionSinceId?: string;
+  /**
+   * A mentions read that stopped at the page bound leaves the cursor before the unread remainder and
+   * remembers the window here: the oldest id already read (`mentionResumeUntil`, exclusive upper bound of
+   * the next read) and the newest id it saw (`mentionResumeCeiling`, where the cursor jumps once the
+   * window is fully processed). Both unset means no resume is pending.
+   */
+  mentionResumeUntil?: string;
+  mentionResumeCeiling?: string;
   /** The first mentions read happened (it replies to nothing). Set even when that read was empty. */
   mentionsInitialized: boolean;
   repliedConversations: string[];
@@ -192,6 +200,8 @@ function checked(raw: Record<string, unknown>, day: string): SocialState {
     log: Array.isArray(raw.log) && raw.log.every(isLogRow) ? raw.log : d.log,
   };
   if (typeof raw.mentionSinceId === 'string') s.mentionSinceId = raw.mentionSinceId;
+  if (typeof raw.mentionResumeUntil === 'string') s.mentionResumeUntil = raw.mentionResumeUntil;
+  if (typeof raw.mentionResumeCeiling === 'string') s.mentionResumeCeiling = raw.mentionResumeCeiling;
   if (isNum(raw.heartbeatAt)) s.heartbeatAt = raw.heartbeatAt;
   return s;
 }

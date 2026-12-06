@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { oauth1Header, XClient, XError, costOf, X_PRICE_USD } from './x.js';
+import { oauth1Header, XClient, XError, costOf, X_PRICE_USD, MENTIONS_MAX_PAGES } from './x.js';
 
 const keys = { consumerKey: 'ck', consumerSecret: 'cs', accessToken: 'at', accessSecret: 'as', userId: '42' };
 
@@ -80,8 +80,60 @@ test('mentions maps author handle from includes.users and passes since_id', asyn
 test('mentions returns newestId from meta.newest_id, and empty is fine', async () => {
   const a = await new XClient(keys, fake(200, mentionsBody).fn).mentions();
   assert.equal(a.newestId, '10');
+  assert.equal(a.complete, true);
   const b = await new XClient(keys, fake(200, { meta: { result_count: 0 } }).fn).mentions();
-  assert.deepEqual(b, { mentions: [], newestId: undefined });
+  assert.deepEqual(b, { mentions: [], newestId: undefined, complete: true });
+});
+
+/** One canned body per request, in order, so pagination can be traced call by call. */
+function fakePages(bodies: unknown[]) {
+  const calls: { url: string; init: RequestInit }[] = [];
+  let i = 0;
+  const fn = (async (url: string, init: RequestInit) => {
+    calls.push({ url, init });
+    const body = bodies[Math.min(i++, bodies.length - 1)];
+    return new Response(JSON.stringify(body), { status: 200 });
+  }) as unknown as typeof fetch;
+  return { fn, calls };
+}
+
+const pageTweet = (id: string) => ({ id, text: `@c ${id}`, author_id: 'a1', conversation_id: id, created_at: '2026-11-24T10:00:00.000Z' });
+const pageUsers = { users: [{ id: 'a1', username: 'alice' }] };
+
+test('mentions follows pagination_token until the token runs out', async () => {
+  const { fn, calls } = fakePages([
+    { data: [pageTweet('12')], includes: pageUsers, meta: { newest_id: '12', next_token: 'tok1' } },
+    { data: [pageTweet('11')], includes: pageUsers, meta: { next_token: 'tok2' } },
+    { data: [pageTweet('10')], includes: pageUsers, meta: { result_count: 1 } },
+  ]);
+  const r = await new XClient(keys, fn).mentions('5');
+  assert.equal(calls.length, 3);
+  assert.equal(new URL(calls[0].url).searchParams.get('pagination_token'), null);
+  assert.equal(new URL(calls[1].url).searchParams.get('pagination_token'), 'tok1');
+  assert.equal(new URL(calls[2].url).searchParams.get('pagination_token'), 'tok2');
+  assert.deepEqual(r.mentions.map((m) => m.id), ['12', '11', '10']);
+  assert.equal(r.newestId, '12');
+  assert.equal(r.complete, true);
+});
+
+test('mentions stops at the page bound and reports incomplete', async () => {
+  const { fn, calls } = fakePages([
+    { data: [pageTweet('12')], includes: pageUsers, meta: { newest_id: '12', next_token: 'tok1' } },
+  ]);
+  const r = await new XClient(keys, fn).mentions('5');
+  assert.equal(calls.length, MENTIONS_MAX_PAGES, 'never walks more pages than the bound');
+  assert.equal(r.complete, false);
+  assert.equal(r.mentions.length, MENTIONS_MAX_PAGES);
+  assert.equal(r.newestId, '12');
+});
+
+test('mentions passes until_id through for a bounded resume read', async () => {
+  const { fn, calls } = fakePages([{ data: [pageTweet('8')], includes: pageUsers, meta: { newest_id: '8' } }]);
+  const r = await new XClient(keys, fn).mentions('5', { untilId: '9' });
+  const u = new URL(calls[0].url);
+  assert.equal(u.searchParams.get('since_id'), '5');
+  assert.equal(u.searchParams.get('until_id'), '9');
+  assert.equal(r.complete, true);
 });
 
 test('a non-2xx answer throws XError with the status and no secrets', async () => {

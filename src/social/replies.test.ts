@@ -145,7 +145,7 @@ function fakeX(fail?: Error) {
     },
     async delete() {},
     async mentions() {
-      return { mentions: [] };
+      return { mentions: [], complete: true };
     },
   };
 }
