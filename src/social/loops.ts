@@ -278,17 +278,23 @@ function refusedForNow(deps: LoopDeps, mentionId: string): boolean {
  * before that mention.
  *
  * A read that stops at the page bound (`complete` false) leaves the cursor before the unread remainder and
- * remembers the window in `mentionResumeUntil` / `mentionResumeCeiling`, so a later tick resumes it with
- * `until_id` instead of silently dropping the oldest mentions. Merely keeping the cursor would not do: the
- * next read starts at the newest page again and hits the same bound before the remainder. A re-read mention
- * is safe — a replied conversation is skipped by the reply gate, and a settled opt-in reports already bound.
+ * remembers the window in `mentionResumeUntil` / `mentionResumeSince` / `mentionResumeCeiling`, so a later
+ * tick resumes it with `until_id` instead of silently dropping the oldest mentions. Merely keeping the cursor
+ * would not do: the next read starts at the newest page again and hits the same bound before the remainder.
+ * When a retry stops the tick partway through a bounded page, the cursor instead stays after the last handled
+ * mention, the window keeps the pre-page cursor as its read floor, and the ceiling stays at the last handled
+ * mention — so the jump at the end of the window cannot skip the failed mention or the unprocessed tail.
+ * A re-read mention is safe — a replied conversation is skipped by the reply gate, and a settled opt-in reports already bound.
  */
 export async function mentionTick(deps: LoopDeps): Promise<void> {
   const now = deps.now();
   if (await blocked(deps, now)) return;
 
   const st = deps.state.get();
-  const r = await deps.x.mentions(st.mentionSinceId, { untilId: st.mentionResumeUntil });
+  // A resume read starts after the floor stored when the window opened, not after the cursor: the cursor
+  // may since have moved past mentions the opening tick already handled.
+  const readSince = st.mentionResumeUntil !== undefined ? (st.mentionResumeSince ?? st.mentionSinceId) : st.mentionSinceId;
+  const r = await deps.x.mentions(readSince, { untilId: st.mentionResumeUntil });
   deps.state.update((s) => void (s.spendUsdToday += costOf('read', { count: r.mentions.length })));
 
   if (!st.mentionsInitialized) {
@@ -312,6 +318,7 @@ export async function mentionTick(deps: LoopDeps): Promise<void> {
   });
   const cursorBefore = st.mentionSinceId;
   let stopped = false;
+  let lastHandledId: string | undefined;
   for (const m of ordered) {
     if (await blocked(deps, deps.now())) {
       stopped = true;
@@ -332,20 +339,37 @@ export async function mentionTick(deps: LoopDeps): Promise<void> {
     deps.state.update((s) => {
       if (s.mentionSinceId === undefined || idNum(m.id) > idNum(s.mentionSinceId)) s.mentionSinceId = m.id;
     });
+    lastHandledId = m.id;
   }
 
   if (!r.complete) {
-    // The unread remainder sits below the oldest id read; the cursor stays before it and the window is
-    // remembered, so the next tick resumes with until_id instead of re-reading the newest pages forever.
+    // The unread remainder sits below the oldest id read; the next tick resumes it with until_id instead
+    // of re-reading the newest pages forever. When a retry stopped this tick partway, the cursor stays
+    // after the last handled mention and the window keeps the pre-page cursor as its read floor, while
+    // the ceiling stays at the last handled mention — so the failed mention and the unprocessed tail are
+    // neither excluded by the resume bound nor skipped by the jump at the end of the window. A window
+    // already open keeps its floor and ceiling: the remainder below the new oldest id is still unread,
+    // and the ceiling already marks what is fully handled.
     const numeric = ordered.filter((m) => /^\d+$/.test(m.id));
     const oldest = numeric[0]?.id;
     const newest = numeric[numeric.length - 1]?.id ?? r.newestId;
+    const freshWindow = st.mentionResumeUntil === undefined;
+    const keptAt = stopped && lastHandledId !== undefined ? lastHandledId : cursorBefore;
     deps.state.update((s) => {
-      s.mentionSinceId = cursorBefore;
-      if (oldest) s.mentionResumeUntil = oldest;
-      if (newest && !s.mentionResumeCeiling) s.mentionResumeCeiling = newest;
+      if (stopped && lastHandledId !== undefined) {
+        if (oldest) s.mentionResumeUntil = oldest;
+        if (freshWindow) {
+          s.mentionResumeCeiling = lastHandledId;
+          if (cursorBefore !== undefined) s.mentionResumeSince = cursorBefore;
+        }
+      } else {
+        s.mentionSinceId = cursorBefore;
+        if (oldest) s.mentionResumeUntil = oldest;
+        if (newest && !s.mentionResumeCeiling) s.mentionResumeCeiling = newest;
+        if (freshWindow && cursorBefore !== undefined) s.mentionResumeSince = cursorBefore;
+      }
     });
-    log(deps, { at: now, kind: 'error', text: `mentions read hit the ${MENTIONS_MAX_PAGES}-page bound: cursor kept at ${cursorBefore ?? 'start'}, resuming before ${oldest ?? 'the oldest read mention'}` });
+    log(deps, { at: now, kind: 'error', text: `mentions read hit the ${MENTIONS_MAX_PAGES}-page bound: cursor kept at ${keptAt ?? 'start'}, resuming before ${oldest ?? 'the oldest read mention'}` });
     return;
   }
   if (stopped) return;
@@ -355,6 +379,7 @@ export async function mentionTick(deps: LoopDeps): Promise<void> {
       if (st.mentionResumeCeiling) s.mentionSinceId = st.mentionResumeCeiling;
       s.mentionResumeUntil = undefined;
       s.mentionResumeCeiling = undefined;
+      s.mentionResumeSince = undefined;
     });
   }
 }

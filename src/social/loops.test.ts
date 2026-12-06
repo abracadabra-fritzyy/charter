@@ -362,6 +362,53 @@ test('a retry during an incomplete mentionTick keeps the cursor before the remai
   assert.equal(t.x.posts.length, 0);
 });
 
+test('a temporary failure midway through an incomplete page keeps the failed mention above the cursor', async () => {
+  let labelCalls = 0;
+  const flaky = fakeModel();
+  const model = {
+    ...flaky,
+    async json<T>(modelName: string, prompt: string, system?: string): Promise<T> {
+      if (prompt.startsWith('Label the mention')) {
+        labelCalls += 1;
+        if (labelCalls === 2) throw new Error('classify: 503');
+      }
+      return flaky.json<T>(modelName, prompt, system);
+    },
+  };
+  const t = setup({ model: model as Model });
+  t.state.update((s) => {
+    s.mentionsInitialized = true;
+    s.mentionSinceId = '100';
+  });
+  // Tick 1: 301 is handled, classification of 302 throws once, 303 is never reached.
+  t.x.setMentions({ mentions: [mention('303'), mention('302'), mention('301')], newestId: '303' }, false);
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.posts.map((p) => p.replyTo), ['301']);
+  const mid = t.state.get();
+  assert.equal(mid.mentionSinceId, '301', 'cursor stays after the last handled mention, not before the page');
+  assert.equal(mid.mentionResumeUntil, '301');
+  assert.equal(mid.mentionResumeCeiling, '301', 'ceiling is the last handled mention, not the newest seen');
+  assert.equal(mid.mentionResumeSince, '100', 'the resume read still starts at the pre-page cursor');
+
+  // Tick 2: the resume read starts at the floor and is bounded above by the oldest id already read.
+  t.x.setMentions({ mentions: [mention('102'), mention('101')], newestId: '102' }, true);
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.reads, ['100', '100']);
+  assert.deepEqual(t.x.untilReads, [undefined, '301']);
+  assert.deepEqual(t.x.posts.map((p) => p.replyTo), ['301', '101', '102']);
+  const resumed = t.state.get();
+  assert.equal(resumed.mentionSinceId, '301', 'the remainder is done, the cursor does not jump past the failed mention');
+  assert.equal(resumed.mentionResumeUntil, undefined);
+  assert.equal(resumed.mentionResumeCeiling, undefined);
+  assert.equal(resumed.mentionResumeSince, undefined);
+
+  // Tick 3: a plain read retries the failed mention and the unprocessed tail.
+  t.x.setMentions({ mentions: [mention('303'), mention('302')], newestId: '303' }, true);
+  await mentionTick(t.deps);
+  assert.deepEqual(t.x.posts.map((p) => p.replyTo), ['301', '101', '102', '302', '303']);
+  assert.equal(t.state.get().mentionSinceId, '303');
+});
+
 test('an incomplete first mentionTick still stores the newest id and logs the bound', async () => {
   const t = setup({});
   t.x.setMentions({ mentions: [mention('202'), mention('201')], newestId: '202' }, false);

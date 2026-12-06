@@ -13,11 +13,16 @@ export interface SocialState {
   /**
    * A mentions read that stopped at the page bound leaves the cursor before the unread remainder and
    * remembers the window here: the oldest id already read (`mentionResumeUntil`, exclusive upper bound of
-   * the next read) and the newest id it saw (`mentionResumeCeiling`, where the cursor jumps once the
-   * window is fully processed). Both unset means no resume is pending.
+   * the next read), the cursor before the read that opened the window (`mentionResumeSince`, the floor the
+   * next read starts after — the cursor itself may since have moved past handled mentions), and the newest
+   * id known fully handled (`mentionResumeCeiling`, where the cursor jumps once the window is fully
+   * processed). All unset means no resume is pending. When a retry stopped the opening tick partway, the
+   * ceiling is the last handled mention, never the newest seen, so the jump cannot skip the failed
+   * mention or the unprocessed tail.
    */
   mentionResumeUntil?: string;
   mentionResumeCeiling?: string;
+  mentionResumeSince?: string;
   /** The first mentions read happened (it replies to nothing). Set even when that read was empty. */
   mentionsInitialized: boolean;
   repliedConversations: string[];
@@ -202,6 +207,7 @@ function checked(raw: Record<string, unknown>, day: string): SocialState {
   if (typeof raw.mentionSinceId === 'string') s.mentionSinceId = raw.mentionSinceId;
   if (typeof raw.mentionResumeUntil === 'string') s.mentionResumeUntil = raw.mentionResumeUntil;
   if (typeof raw.mentionResumeCeiling === 'string') s.mentionResumeCeiling = raw.mentionResumeCeiling;
+  if (typeof raw.mentionResumeSince === 'string') s.mentionResumeSince = raw.mentionResumeSince;
   if (isNum(raw.heartbeatAt)) s.heartbeatAt = raw.heartbeatAt;
   return s;
 }
