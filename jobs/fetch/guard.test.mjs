@@ -73,7 +73,24 @@ test('checkUrl blocks a hostname if any resolved address is private', async () =
 
 test('checkUrl allows a hostname that resolves only to public addresses', async () => {
   const lookup = resolver({ 'example.com': ['93.184.216.34', '2606:2800:220:1:248:1893:25c8:1946'] });
-  assert.deepEqual(await checkUrl('https://example.com/x?y=1', { lookup }), { ok: true });
+  assert.deepEqual(await checkUrl('https://example.com/x?y=1', { lookup }), {
+    ok: true,
+    addresses: ['93.184.216.34', '2606:2800:220:1:248:1893:25c8:1946'],
+  });
+});
+
+test('checkUrl returns the addresses it checked, so the fetch can pin to them', async () => {
+  const lookup = resolver({ 'pinned.test': ['93.184.216.34'] });
+  const r = await checkUrl('https://pinned.test/', { lookup });
+  assert.deepEqual(r.addresses, ['93.184.216.34']);
+});
+
+test('checkUrl returns an IP literal as its own checked address', async () => {
+  const boom = async () => assert.fail('lookup must not run');
+  assert.deepEqual(await checkUrl('http://93.184.216.34:8080/', { lookup: boom }), {
+    ok: true,
+    addresses: ['93.184.216.34'],
+  });
 });
 
 test('checkUrl names the blocked host', async () => {

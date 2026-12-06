@@ -4,6 +4,7 @@
 import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
 import { checkUrl } from './guard.mjs';
+import { pinnedFetch } from './pinned-fetch.mjs';
 import { chromiumArgs } from './launch.mjs';
 
 const MAX_URLS = 5;
@@ -49,23 +50,12 @@ async function main() {
     // re-entering route handlers, so the handler fetches each request itself with
     // redirects off and checks every hop before anything is fulfilled.
     // When a proxy resolves names itself, a local DNS miss is not a reason to refuse.
+    // The verdict is checked fresh for every request: a verdict cached per host
+    // would let a later request ride an old answer into a private address, and
+    // the fetch is pinned to the addresses the verdict was made on, so a second
+    // DNS answer can never steer the connection inward (see pinned-fetch.mjs).
     const lookupFailure = proxy ? 'allow' : 'block';
-    const decisions = new Map();
-    const verdictFor = async (url) => {
-      let key;
-      try {
-        const u = new URL(url);
-        key = `${u.protocol}//${u.host}`;
-      } catch {
-        return { ok: false, host: url, reason: 'bad url' };
-      }
-      let verdict = decisions.get(key);
-      if (!verdict) {
-        verdict = await checkUrl(url, { lookupFailure });
-        decisions.set(key, verdict);
-      }
-      return verdict;
-    };
+    const verdictFor = (url) => checkUrl(url, { lookupFailure });
 
     let blockedNavigation; // host that stopped the top-level navigation
     let pendingRedirect; // next hop of a top-level redirect, followed by navigate()
@@ -79,14 +69,32 @@ async function main() {
           if (isMain) blockedNavigation ??= verdict.host;
           return route.abort('blockedbyclient');
         }
-        let response;
+        let status;
+        let headers;
+        let body; // pinned response body, for route.fulfill
+        let response; // Playwright response, for the unpinned fallback below
         try {
-          response = await route.fetch({ url, maxRedirects: 0 });
+          if (verdict.addresses) {
+            // Pinned: the connection goes only to the addresses the verdict
+            // was made on; a rebinding answer is never consulted.
+            ({ status, headers, body } = await pinnedFetch(url, verdict.addresses, {
+              method: request.method(),
+              headers: request.headers(),
+              body: request.postDataBuffer() ?? undefined,
+            }));
+          } else {
+            // No checked addresses to pin to (data:/blob:/about:, or the
+            // proxy resolves names itself): fetch the way the handler did
+            // before, with the browser resolving.
+            response = await route.fetch({ url, maxRedirects: 0 });
+            status = response.status();
+            headers = response.headers();
+          }
         } catch {
           return route.abort('failed');
         }
-        const location = response.headers()['location'];
-        if (location && response.status() >= 300 && response.status() < 400) {
+        const location = headers['location'];
+        if (location && status >= 300 && status < 400) {
           const next = new URL(location, url).href;
           if (isMain) {
             pendingRedirect = next;
@@ -95,16 +103,17 @@ async function main() {
           url = next;
           continue;
         }
-        return route.fulfill({ response });
+        return response ? route.fulfill({ response }) : route.fulfill({ status, headers, body });
       }
       return route.abort('failed');
     });
 
-    // context.route does not see WebSockets; apply the same verdict to them.
+    // context.route does not see WebSockets. A WebSocket cannot be pinned to
+    // the checked addresses — the browser resolves the name again when it
+    // connects — so refuse them instead of letting an unchecked resolution
+    // reach a private address. The job only needs the page snapshot.
     await context.routeWebSocket('**/*', async (ws) => {
-      const verdict = await verdictFor(ws.url().replace(/^ws/i, 'http'));
-      if (!verdict.ok) return ws.close({ code: 1008, reason: 'blocked' });
-      ws.connectToServer();
+      ws.close({ code: 1008, reason: 'unpinned' });
     });
 
     async function navigate(page, start) {

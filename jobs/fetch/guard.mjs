@@ -95,7 +95,13 @@ export function isBlockedHostname(host) {
 }
 
 /**
- * Decide whether `url` may be requested. Returns { ok: true } or { ok: false, host, reason }.
+ * Decide whether `url` may be requested. Returns { ok: true, addresses } or
+ * { ok: false, host, reason }. `addresses` are the addresses the decision was
+ * made on — the fetch must connect to those and only those, never resolve the
+ * name again, or a second DNS answer can point the connection inward (DNS
+ * rebinding). No `addresses` when there is nothing to pin to: data:/blob:/
+ * about: URLs, and the `lookupFailure: 'allow'` path where the name was never
+ * resolved locally (a proxy resolves it instead).
  * Resolves every address of a hostname and blocks if any is blocked.
  * `lookupFailure` says what to do when DNS fails locally: 'block' (default), or 'allow'
  * when a proxy resolves names itself (for example onion addresses).
@@ -114,7 +120,7 @@ export async function checkUrl(url, { lookup = dnsLookup, lookupFailure = 'block
   const host = cleanHost(u.hostname);
   if (isBlockedHostname(host)) return { ok: false, host, reason: 'blocked name' };
   if (isIP(host)) {
-    return isBlockedAddress(host) ? { ok: false, host, reason: 'blocked address' } : { ok: true };
+    return isBlockedAddress(host) ? { ok: false, host, reason: 'blocked address' } : { ok: true, addresses: [host] };
   }
   let addrs;
   try {
@@ -125,5 +131,5 @@ export async function checkUrl(url, { lookup = dnsLookup, lookupFailure = 'block
   if (addrs.length === 0 || addrs.some((a) => isBlockedAddress(a.address))) {
     return { ok: false, host, reason: 'blocked address' };
   }
-  return { ok: true };
+  return { ok: true, addresses: addrs.map((a) => a.address) };
 }
