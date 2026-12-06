@@ -126,7 +126,8 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
 
     /**
      * Move the query cursor past a post only once its outcome is terminal (sent, or skipped for a reason
-     * that will not change). A transient exit — the daily cap, a block, or the Gemini budget — returns with
+     * that will not change). A transient exit — the daily cap, a block, the Gemini budget, or a transient
+     * model failure (a classify 429/5xx/timeout, or a dropped draft whose model call threw) — returns with
      * the cursor still before the first unjudged post, so the next tick judges it instead of skipping it
      * forever. Like mentionTick, advance only past handled items.
      */
@@ -151,11 +152,13 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
 
       const input = { text: p.text, authorHandle: p.authorHandle };
       let failed: string | undefined;
-      const isLead = await classifyLead(deps.model, deps.cfg.gemini.modelCheck, input, (reason) => void (failed = reason));
+      let failedTransient = false;
+      const isLead = await classifyLead(deps.model, deps.cfg.gemini.modelCheck, input, (reason, transient) => void ((failed = reason), (failedTransient = transient ?? false)));
       if (failed) {
         skip(p, failed);
-        // The day's Gemini budget is gone: nothing more can be judged today.
-        if (failed.endsWith('gemini cap')) return;
+        // A spent Gemini budget or a transient model failure: nothing more can be judged now, and the
+        // cursor stays before this post so the next tick judges it instead of skipping it forever.
+        if (failed.endsWith('gemini cap') || failedTransient) return;
         advance(p.id);
         continue;
       }
@@ -174,6 +177,9 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
         const reasons = composed.dropped.join('; ');
         skip(p, `draft dropped: ${reasons}`);
         if (composed.dropped.some((d) => d.endsWith('gemini cap'))) return;
+        // A model call threw while drafting or checking: the post is unjudged in effect, so the cursor
+        // stays before it instead of advancing past it.
+        if (composed.transient) return;
         advance(p.id);
         continue;
       }
