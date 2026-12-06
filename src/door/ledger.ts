@@ -187,9 +187,16 @@ export class DoorLedger {
         if (s.lossKind === 'settle_failed' && s.payer) this.lossPayers.set(s.payer, Math.max(this.lossPayers.get(s.payer) ?? 0, s.lossAt ?? 0));
       }
     }
-    const lines = readIfThere(this.paymentsFile)?.split('\n').filter((l) => /^[0-9a-f]{64}$/.test(l)) ?? [];
+    const paymentsText = readIfThere(this.paymentsFile);
+    const lines = paymentsText?.split('\n').filter((l) => /^[0-9a-f]{64}$/.test(l)) ?? [];
     for (const h of lines.slice(-maxPayments)) this.payments.add(h);
     this.paymentLines = lines.length;
+    // A crash mid-write leaves a last line with no newline. Ending it here keeps the next append on a line
+    // of its own, so the next payment is not glued onto the fragment and lost at the following load.
+    if (paymentsText !== undefined && paymentsText.length > 0 && !paymentsText.endsWith('\n')) {
+      appendFileSync(this.paymentsFile, '\n');
+      this.paymentLines++;
+    }
   }
 
   get(leaseId: string): DoorLease | undefined {

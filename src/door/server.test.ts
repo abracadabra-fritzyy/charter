@@ -1182,6 +1182,19 @@ test('DoorLedger: payment hashes are kept bounded, newest last, and compacted on
   assert.ok(readFileSync(`${file}.payments`, 'utf8').split('\n').filter(Boolean).length <= 7, 'file is compacted');
 });
 
+test('DoorLedger: a torn payments line is ended at load, so the next payment survives restart', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ledger-'));
+  const file = join(dir, 'ledger.json');
+  const h = (n: number) => String(n).padStart(64, '0');
+  writeFileSync(`${file}.payments`, 'ab'.repeat(10)); // a crash mid-write: partial hash, no newline
+  const l = new DoorLedger(file, 3);
+  assert.equal(l.hasPayment(h(1)), false);
+  l.addPayment(h(1));
+  const again = new DoorLedger(file, 3);
+  assert.equal(again.hasPayment(h(1)), true, 'the payment written after the torn line is kept');
+  assert.ok(readFileSync(`${file}.payments`, 'utf8').split('\n').includes(h(1)), 'the hash sits on a line of its own');
+});
+
 test('DoorLedger.unblock refuses anything that is not a lowercase-able 0x address', () => {
   const l = new DoorLedger(join(mkdtempSync(join(tmpdir(), 'ledger-')), 'ledger.json'));
   for (const bad of ['nope', '0xabc', '0x' + 'g'.repeat(40), '0x' + 'a'.repeat(41)]) assert.throws(() => l.unblock(bad, 1), /address/);
