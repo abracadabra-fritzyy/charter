@@ -3,6 +3,7 @@
 // On failure: /out/error.txt and exit 2.
 import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { checkUrl } from './guard.mjs';
 import { pinnedFetch } from './pinned-fetch.mjs';
 import { chromiumArgs } from './launch.mjs';
@@ -21,6 +22,17 @@ function truncateUtf8(s, max) {
   if (buf.length <= max) return s;
   // toString drops a trailing partial sequence as U+FFFD; strip it.
   return buf.subarray(0, max).toString('utf8').replace(/�+$/, '');
+}
+
+/**
+ * Whether this request may take the pinned path. The verdict's addresses are
+ * only used when no proxy is configured: a direct Node connection would
+ * bypass the proxy's egress restrictions and auditing, so proxy traffic
+ * always goes through the browser (route.fetch) with the verdict still
+ * blocking.
+ */
+export function usePinnedFetch(verdict, proxy) {
+  return Boolean(verdict.addresses) && !proxy;
 }
 
 async function main() {
@@ -52,8 +64,11 @@ async function main() {
     // When a proxy resolves names itself, a local DNS miss is not a reason to refuse.
     // The verdict is checked fresh for every request: a verdict cached per host
     // would let a later request ride an old answer into a private address, and
-    // the fetch is pinned to the addresses the verdict was made on, so a second
-    // DNS answer can never steer the connection inward (see pinned-fetch.mjs).
+    // (when no proxy is configured) the fetch is pinned to the addresses the
+    // verdict was made on, so a second DNS answer can never steer the
+    // connection inward (see pinned-fetch.mjs). With a proxy, the pinned path
+    // is never taken — it would bypass the proxy — and the fetch goes through
+    // the browser instead, with the verdict still blocking.
     const lookupFailure = proxy ? 'allow' : 'block';
     const verdictFor = (url) => checkUrl(url, { lookupFailure });
 
@@ -74,7 +89,7 @@ async function main() {
         let body; // pinned response body, for route.fulfill
         let response; // Playwright response, for the unpinned fallback below
         try {
-          if (verdict.addresses) {
+          if (usePinnedFetch(verdict, proxy)) {
             // Pinned: the connection goes only to the addresses the verdict
             // was made on; a rebinding answer is never consulted.
             ({ status, headers, body } = await pinnedFetch(url, verdict.addresses, {
@@ -84,7 +99,8 @@ async function main() {
             }));
           } else {
             // No checked addresses to pin to (data:/blob:/about:, or the
-            // proxy resolves names itself): fetch the way the handler did
+            // proxy resolves names itself), or a proxy is configured (the
+            // pinned path would bypass it): fetch the way the handler did
             // before, with the browser resolving.
             response = await route.fetch({ url, maxRedirects: 0 });
             status = response.status();
@@ -155,7 +171,9 @@ async function main() {
   }
 }
 
-main().then(
-  () => process.exit(0),
-  (err) => fail(err instanceof Error ? err.message : err),
-);
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  main().then(
+    () => process.exit(0),
+    (err) => fail(err instanceof Error ? err.message : err),
+  );
+}
