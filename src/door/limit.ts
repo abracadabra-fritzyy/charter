@@ -8,15 +8,12 @@ export function slidingLimit(now: () => number, max: number, windowMs: number): 
     const t = now();
     if (!hits.has(key) && hits.size >= MAX_KEYS) {
       for (const [k, v] of hits) if ((v[v.length - 1] ?? -Infinity) <= t - windowMs) hits.delete(k);
-      if (hits.size >= MAX_KEYS) {
-        let oldest: string | undefined;
-        let oldestT = Infinity;
-        for (const [k, v] of hits) {
-          const last = v[v.length - 1] ?? -Infinity;
-          if (last < oldestT) { oldestT = last; oldest = k; }
-        }
-        if (oldest !== undefined) hits.delete(oldest);
-      }
+      // Fail closed: never evict a live key. A saturated key's last hit
+      // freezes (rejected attempts do not refresh it), so oldest-key
+      // eviction would let a flood of dummy keys reset an exhausted bucket
+      // inside its window. New keys are refused while the map is full and
+      // admitted again once entries expire and are reclaimed above.
+      if (hits.size >= MAX_KEYS) return false;
     }
     const recent = (hits.get(key) ?? []).filter((x) => x > t - windowMs);
     const ok = recent.length < max;
