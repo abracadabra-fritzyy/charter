@@ -119,11 +119,24 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
     deps.state.update((s) => {
       s.spendUsdToday += costOf('read', { count: r.posts.length });
       s.leads.readsToday += r.posts.length;
-      if (newest) s.leads.cursors[query] = newest;
-      else if (r.cursorRefused) delete s.leads.cursors[query];
+      if (r.cursorRefused) delete s.leads.cursors[query];
       // A query taken out of leads.json loses its cursor.
       for (const q of Object.keys(s.leads.cursors)) if (!cfg.queries.includes(q)) delete s.leads.cursors[q];
     });
+
+    /**
+     * Move the query cursor past a post only once its outcome is terminal (sent, or skipped for a reason
+     * that will not change). A transient exit — the daily cap, a block, or the Gemini budget — returns with
+     * the cursor still before the first unjudged post, so the next tick judges it instead of skipping it
+     * forever. Like mentionTick, advance only past handled items.
+     */
+    const advance = (id: string): void => {
+      if (!id) return;
+      deps.state.update((s) => {
+        const cur = s.leads.cursors[query];
+        if (cur === undefined || idNum(id) > idNum(cur)) s.leads.cursors[query] = id;
+      });
+    };
 
     for (const p of posts) {
       const s = deps.state.get();
@@ -131,6 +144,7 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
       const refused = leadGate(p, s, { selfId: deps.cfg.x.userId, blocklist: files.blocklist, banned: files.rules.banned, now }) ?? preFilter(p.text, files.rules);
       if (refused) {
         skip(p, refused);
+        advance(p.id);
         continue;
       }
       if (await blocked(deps, deps.now())) return;
@@ -142,11 +156,13 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
         skip(p, failed);
         // The day's Gemini budget is gone: nothing more can be judged today.
         if (failed.endsWith('gemini cap')) return;
+        advance(p.id);
         continue;
       }
       if (!isLead) {
         // The text is kept so Drew can see what the judge turns down and tune leads.json.
         skip(p, `not a lead: @${bare(p.authorHandle)}: ${p.text.replace(/\s+/g, ' ').slice(0, 160)}`);
+        advance(p.id);
         continue;
       }
 
@@ -158,6 +174,7 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
         const reasons = composed.dropped.join('; ');
         skip(p, `draft dropped: ${reasons}`);
         if (composed.dropped.some((d) => d.endsWith('gemini cap'))) return;
+        advance(p.id);
         continue;
       }
 
@@ -167,8 +184,11 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
         x.leads.sentToday += 1;
         x.log.push({ at: now, kind: 'lead', text: `@${bare(p.authorHandle)}: ${composed.text}`, id: p.id });
       });
+      advance(p.id);
       await tell(deps.tg, leadMessage(query, p, composed.text));
     }
+    // Every post on the page reached a terminal outcome, so the cursor may move to the page's newest id.
+    if (newest) advance(newest);
   }
 }
 
