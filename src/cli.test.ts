@@ -201,6 +201,37 @@ test('rent refuses an offer dearer than CHARTER_MAX_TICK before opening anything
   assert.equal(door.built[0]!.doorUrl, 'https://d.example');
 });
 
+test('rent --offer refuses a named offer that is funding-waiting or has no free home slot', async () => {
+  const keys = join(mkdtempSync(join(tmpdir(), 'charter-cli-')), 'keys.pub');
+  writeFileSync(keys, 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl a@b\n');
+  const offers = [
+    offer(`${OTHER}:waiting`, { record: { funding: 'waiting' } }),
+    offer(`${OTHER}:full`, { home: { diskGiB: 2, retentionDays: 7, slots: 1, free: 0 } }),
+    offer(`${HOST}:o1`, { home: { diskGiB: 2, retentionDays: 7, slots: 1, free: 1 } }),
+  ];
+  // A named funding-waiting offer: refused for any job, nothing opened or paid.
+  const clock = { t: 1_000_000 };
+  const waiting = fakeDoor({ clock, offers });
+  const rw = await cli(['rent', '--offer', `${OTHER}:waiting`, '--urls', 'https://e.com', '--max-intervals', '1'],
+    { CHARTER_KEY_FILE: keyFile() }, waiting, clock);
+  assert.equal(rw.code, 1, rw.err);
+  assert.match(rw.err, /waiting for the door's funding/);
+  assert.ok(!waiting.calls.some((c) => c.startsWith('POST') || c.startsWith('PAY')));
+  // A named offer with no free home slot: refused for a home job, nothing opened or paid.
+  const full = fakeDoor({ clock, offers });
+  const rf = await cli(['rent', '--offer', `${OTHER}:full`, '--home', keys, '--max-intervals', '1'],
+    { CHARTER_KEY_FILE: keyFile() }, full, clock);
+  assert.equal(rf.code, 1, rf.err);
+  assert.match(rf.err, /no free slot for a home/);
+  assert.ok(!full.calls.some((c) => c.startsWith('POST') || c.startsWith('PAY')));
+  // The same full offer is fine for a fetch job, and a funded offer with a free slot still opens.
+  const fetch = fakeDoor({ clock, offers });
+  const rfetch = await cli(['rent', '--offer', `${OTHER}:full`, '--urls', 'https://e.com', '--max-intervals', '1', '--json'],
+    { CHARTER_KEY_FILE: keyFile() }, fetch, clock);
+  assert.equal(rfetch.code, 0, rfetch.err);
+  assert.equal(fetch.calls.filter((c) => c.startsWith('POST /v1/leases')).length, 1);
+});
+
 test('a key file that is not a hex key is refused without printing it', async () => {
   const r = await cli(['renew', '--lease', LEASE, '--max-intervals', '1'], { CHARTER_KEY_FILE: keyFile('not a key secret-ish\n') });
   assert.equal(r.code, 1);
