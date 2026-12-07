@@ -463,3 +463,50 @@ test('continueLease survives a host clock far ahead: the attach wait is capped a
   assert.equal(r.lease.paidIntervals, 4);
   assert.equal(paidIntervals, 4);
 });
+
+test('continueLease survives a host clock far ahead when the first tick comes back duplicate', async () => {
+  // Same skew as the test above, but another payer pays this run's first tick between the status
+  // read and the tick, so it comes back duplicate. The duplicate must re-anchor paidUntil to the
+  // tenant clock like a fresh tick does: without that, the next tick is timed from the host-clock
+  // paidThrough and goes at +75 s, after the host closed the lease at +70 s.
+  const skewMs = 60_000;
+  const GRACE = 10_000;
+  let t = 1_000_000;
+  const hostNow = () => t + skewMs;
+  let paidIntervals = 1;
+  // One interval of paid time left on the host clock at attach.
+  let paidThrough = hostNow() + 30_000;
+  let closed = false;
+  let ticks = 0;
+  const api: HostApi = {
+    open: async () => { throw new Error('open must not be called'); },
+    tick: async (_id, index) => {
+      if (closed) throw new HostError(409, 'not_running');
+      if (ticks++ === 0) {
+        // Another payer paid this same index between the status read and the tick.
+        paidIntervals++;
+        paidThrough += 30_000;
+      }
+      if (index < paidIntervals) return { paidIntervals, paidThrough, duplicate: true };
+      if (index > paidIntervals) throw new HostError(409, 'out_of_order');
+      paidIntervals++;
+      paidThrough += 30_000;
+      return { paidIntervals, paidThrough, duplicate: false };
+    },
+    status: async (id) => {
+      if (!closed && hostNow() > paidThrough + GRACE) closed = true;
+      return {
+        id, offerId: OFFER.id, job: JOB, createdAt: 0, paidIntervals, paidThrough,
+        ...(closed ? { state: 'closed' as const, closedReason: 'missed_tick' as const } : { state: 'running' as const }),
+      };
+    },
+    output: async () => Buffer.alloc(0),
+    outputPart: async () => { throw new Error('no output'); },
+    spent: () => 0n,
+  };
+  const r = await continueLease(api, OFFER, 'a'.repeat(32), { maxIntervals: 3, now: () => t, sleep: async (ms) => void (t += ms) });
+  assert.equal(r.lease.state, 'running');
+  assert.equal(r.lease.paidIntervals, 4);
+  assert.equal(paidIntervals, 4);
+  assert.equal(ticks, 3); // the duplicate first tick plus two fresh ones
+});

@@ -144,16 +144,19 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
       emit({ kind: 'ticked', index, paidIntervals: t.paidIntervals });
       // The host extends the paid time by one interval from its current end, so the local estimate
       // does the same, starting from when the first tick was sent. When attaching, the first tick
-      // this run pays re-anchors to the tenant clock instead: paidThrough came from the host's
+      // this run sends re-anchors to the tenant clock instead: paidThrough came from the host's
       // clock, which may run ahead of the tenant's, and extending from it would leave every later
-      // tick late by the same skew until the host closes the lease for a missed tick.
-      if (!t.duplicate || paidUntil === undefined) {
-        if (attach && !reanchored) {
-          paidUntil = sentAt + intervalMs;
-          reanchored = true;
-        } else {
-          paidUntil = (paidUntil ?? sentAt) + intervalMs;
-        }
+      // tick late by the same skew until the host closes the lease for a missed tick. The
+      // re-anchor applies whether the tick lands or comes back duplicate: a duplicate means
+      // another payer paid the same index between the status read and the tick, so that interval
+      // was paid just before sentAt and ends about one interval after that; skipping the
+      // re-anchor would leave the next tick timed from the host-clock paidThrough, late by the
+      // skew. Later ticks extend from the re-anchored estimate as before.
+      if (attach && !reanchored) {
+        paidUntil = sentAt + intervalMs;
+        reanchored = true;
+      } else if (!t.duplicate || paidUntil === undefined) {
+        paidUntil = (paidUntil ?? sentAt) + intervalMs;
       }
       return { hostPaidThrough: t.paidThrough !== undefined };
     } catch (e) {
