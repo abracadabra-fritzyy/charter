@@ -334,8 +334,10 @@ test('continueLease pays from the given index and stops at max-intervals without
   assert.deepEqual(ticks, [2, 3]);
   assert.equal(r.lease.state, 'running');
   assert.equal(r.lease.paidIntervals, 4);
-  // The paid time is seeded from the host's paidThrough: the last read is at its end, 20 s + 2 intervals out.
-  assert.equal(t, 1_000_000 + 20_000 + 2 * 30_000);
+  // The paid time is seeded from the host's paidThrough, but the first tick this run pays
+  // re-anchors it to the tenant clock: the tick goes at +5 s, the next at +20 s, and the last
+  // read is at the re-anchored end, +65 s.
+  assert.equal(t, 1_000_000 + 65_000);
 });
 
 /** A host fake that orders ticks like onTick: a duplicate below its count, a 409 out_of_order above it. */
@@ -395,8 +397,9 @@ test('continueLease waits until a tick is due: paid two intervals out, the first
     spent: () => 0n,
   };
   const r = await continueLease(api, OFFER, 'a'.repeat(32), { maxIntervals: 1, now: () => t, sleep: async (ms) => void (t += ms) });
-  // OFFER is 30 s, so the lead is 15 s: due at 60 s - 15 s = 45 s after attaching, not before.
-  assert.deepEqual(tickedAt, [t0 + 45_000]);
+  // OFFER is 30 s, so the lead is 15 s: without the attach cap the tick would go at 60 s - 15 s =
+  // 45 s after attaching, but the wait is capped at one interval after attaching, so it goes at 30 s.
+  assert.deepEqual(tickedAt, [t0 + 30_000]);
   assert.equal(r.lease.paidIntervals, 4);
 });
 
@@ -419,4 +422,44 @@ test('continueLease that sees the lease close while waiting for the tick to be d
   const r = await continueLease(api, OFFER, 'a'.repeat(32), { maxIntervals: 3, now: () => t, sleep: async (ms) => void (t += ms) });
   assert.equal(ticks, 0);
   assert.equal(r.lease.state, 'closed');
+});
+
+test('continueLease survives a host clock far ahead: the attach wait is capped and the first tick re-anchors to the tenant clock', async () => {
+  // The host runs 60 s ahead of the tenant. The lease was paid one interval in advance, so on the
+  // host clock 30 s of paid time remain at attach; the host closes it 10 s (GRACE) after that runs
+  // out. The tenant must not trust the host's paidThrough as its own clock: waiting until
+  // paidThrough - lead would pay at +75 s, after the host closed it at +40 s.
+  const skewMs = 60_000;
+  const GRACE = 10_000;
+  let t = 1_000_000;
+  const hostNow = () => t + skewMs;
+  let paidIntervals = 1;
+  // One interval of paid time left on the host clock at attach.
+  let paidThrough = hostNow() + 30_000;
+  let closed = false;
+  const api: HostApi = {
+    open: async () => { throw new Error('open must not be called'); },
+    tick: async (_id, index) => {
+      if (closed) throw new HostError(409, 'not_running');
+      if (index < paidIntervals) return { paidIntervals, paidThrough, duplicate: true };
+      if (index > paidIntervals) throw new HostError(409, 'out_of_order');
+      paidIntervals++;
+      paidThrough += 30_000;
+      return { paidIntervals, paidThrough, duplicate: false };
+    },
+    status: async (id) => {
+      if (!closed && hostNow() > paidThrough + GRACE) closed = true;
+      return {
+        id, offerId: OFFER.id, job: JOB, createdAt: 0, paidIntervals, paidThrough,
+        ...(closed ? { state: 'closed' as const, closedReason: 'missed_tick' as const } : { state: 'running' as const }),
+      };
+    },
+    output: async () => Buffer.alloc(0),
+    outputPart: async () => { throw new Error('no output'); },
+    spent: () => 0n,
+  };
+  const r = await continueLease(api, OFFER, 'a'.repeat(32), { maxIntervals: 3, now: () => t, sleep: async (ms) => void (t += ms) });
+  assert.equal(r.lease.state, 'running');
+  assert.equal(r.lease.paidIntervals, 4);
+  assert.equal(paidIntervals, 4);
 });

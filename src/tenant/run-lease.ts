@@ -122,6 +122,10 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
   let paidUntil: number | undefined;
   /** The next tick index. Ticks sent since `start`, whatever the host reports, are the spend cap. */
   let ticksSent = 0;
+  /** Tenant time when this run attached: the attach wait never runs past one interval after it. */
+  const attachedAt = now();
+  /** Whether the first tick this run paid has re-anchored paidUntil to the tenant clock. */
+  let reanchored = false;
   if (attach) {
     const s = await settle();
     if (s.finished) return result(s.lease, s.output ? { output: s.output } : {});
@@ -139,8 +143,18 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
       const t = await api.tick(leaseId, index);
       emit({ kind: 'ticked', index, paidIntervals: t.paidIntervals });
       // The host extends the paid time by one interval from its current end, so the local estimate
-      // does the same, starting from when the first tick was sent.
-      if (!t.duplicate || paidUntil === undefined) paidUntil = (paidUntil ?? sentAt) + intervalMs;
+      // does the same, starting from when the first tick was sent. When attaching, the first tick
+      // this run pays re-anchors to the tenant clock instead: paidThrough came from the host's
+      // clock, which may run ahead of the tenant's, and extending from it would leave every later
+      // tick late by the same skew until the host closes the lease for a missed tick.
+      if (!t.duplicate || paidUntil === undefined) {
+        if (attach && !reanchored) {
+          paidUntil = sentAt + intervalMs;
+          reanchored = true;
+        } else {
+          paidUntil = (paidUntil ?? sentAt) + intervalMs;
+        }
+      }
       return { hostPaidThrough: t.paidThrough !== undefined };
     } catch (e) {
       if (e instanceof HostError && e.status === 409 && (e.error === 'lease_done' || e.error === 'not_running')) {
@@ -169,8 +183,10 @@ async function payLease(api: HostApi, o: LeaseOffer, leaseId: string, opts: RunL
 
   while (attach && paidUntil !== undefined && paidUntil - leadMs > now()) {
     // Paid ahead (a restarted boot.sh, say): pay only when the tick is due, so a re-run costs no extra
-    // tick. The wait reads the lease, so a close meanwhile ends it with nothing paid.
-    const w = await watchUntil(paidUntil - leadMs);
+    // tick. The wait reads the lease, so a close meanwhile ends it with nothing paid. The wait is
+    // capped at one interval after attaching: paidThrough is the host's clock, and a host ahead of
+    // the tenant would otherwise make this run wait past the host's own missed-tick deadline.
+    const w = await watchUntil(Math.min(paidUntil - leadMs, attachedAt + intervalMs));
     if (w.finished) return result(w.lease, w.output ? { output: w.output } : {});
     // Someone else may have paid meanwhile: take the host's count again, so no tick is a duplicate.
     if (w.lease.paidIntervals === ticksSent) break;
