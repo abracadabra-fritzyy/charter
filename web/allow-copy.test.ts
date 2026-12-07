@@ -59,6 +59,15 @@ test('the allow page cancel button is never rendered hidden', () => {
   assert.doesNotMatch(src, /hidden[^>]*id="cancel"/);
 });
 
+test('the done view only offers cancel while the permission is live', () => {
+  const src = readFileSync(new URL('./allow.ts', import.meta.url), 'utf8');
+  const done = src.slice(src.indexOf('function doneHtml'), src.indexOf('function waitingHtml'));
+  assert.match(done, /includes\(v\.state\)/);
+  const states = src.slice(src.indexOf('CANCELLABLE_STATES = ['), src.indexOf('];', src.indexOf('CANCELLABLE_STATES = [')));
+  for (const s of ['approved', 'active', 'short', 'spent_for_period']) assert.ok(states.includes(`'${s}'`), s);
+  for (const s of ['expired', 'refused', 'ended', 'stopping']) assert.ok(!states.includes(`'${s}'`), s);
+});
+
 test('the done view shows the cancel button', () => {
   const src = readFileSync(new URL('./allow.ts', import.meta.url), 'utf8');
   const done = src.slice(src.indexOf('function doneHtml'), src.indexOf('function waitingHtml'));

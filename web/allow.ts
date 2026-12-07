@@ -7,6 +7,8 @@ import { BEFORE_YOU_START, clampAllowance, errorWords, formatUsdc, hoursFor, sta
 
 /** The cancel button: the revoke call was proven on mainnet 2026-11-25 (plan Task 9 step 2, docs/demo.md). */
 const CANCEL_TESTED = true;
+/** States where a signed permission is still in force and can be revoked. */
+const CANCELLABLE_STATES = ['approved', 'active', 'short', 'spent_for_period'];
 const USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 const BASE = 8453;
 const REFRESH_MS = 30_000;
@@ -57,9 +59,13 @@ function doneHtml(v: View): string {
   if (v.periodEndsAt !== undefined) bits.push(`<p>This period ends on ${esc(day(v.periodEndsAt))}.</p>`);
   if (v.account) bits.push(`<p>Your account: <code>${esc(v.account)}</code></p>`);
   bits.push(`<p class="note">${esc(STOP_WORDS)} This page checks again every 30 seconds.</p>`);
-  // The permission exists in this state, so this is where cancel can actually run. The
-  // listener is (re-)attached in showDone: the 30-second refresh replaces this HTML.
-  if (CANCEL_TESTED) bits.push('<div class="actions"><button id="cancel" class="alt" type="button">Cancel this permission</button></div><p id="cancel-status" class="status" role="status"></p>');
+  // Only these states still have a signed permission in force to revoke: approved
+  // (signed, being checked on chain), active, short (paused for funds) and
+  // spent_for_period (this period's allowance used up). The terminal states —
+  // expired, refused, ended — have no permission, and stopping already has a
+  // cancel in flight, so no cancel button is offered there. The listener is
+  // (re-)attached in showDone: the 30-second refresh replaces this HTML.
+  if (CANCEL_TESTED && CANCELLABLE_STATES.includes(v.state)) bits.push('<div class="actions"><button id="cancel" class="alt" type="button">Cancel this permission</button></div><p id="cancel-status" class="status" role="status"></p>');
   return bits.join('');
 }
 
