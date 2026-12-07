@@ -120,3 +120,28 @@ test('search asks recent search for original English posts and maps them like me
   assert.equal(u.searchParams.get('max_results'), '10');
   assert.deepEqual(r, { posts: [{ id: '7', text: 'where do I host my agent', authorId: 'u1', authorHandle: 'ada', conversationId: '7', createdAt: Date.parse('2026-11-26T10:00:00.000Z') }], newestId: '7' });
 });
+
+test('search follows meta.next_token, at most two pages, and keeps the newest id of the first page', async () => {
+  const seen: string[] = [];
+  const page = (ids: string[], newestId: string, nextToken?: string) => ({
+    data: ids.map((id) => ({ id, text: `post ${id}`, author_id: 'u1', conversation_id: id, created_at: '2026-11-26T10:00:00.000Z' })),
+    includes: { users: [{ id: 'u1', username: 'ada' }] },
+    meta: { newest_id: newestId, ...(nextToken ? { next_token: nextToken } : {}) },
+  });
+  const bodies = [
+    page(['20', '19', '18', '17', '16', '15', '14', '13', '12', '11'], '20', 'tok1'),
+    page(['10', '9', '8'], '10', 'tok2'),
+  ];
+  const fetchFn = (async (url: string | URL) => {
+    seen.push(String(url));
+    return new Response(JSON.stringify(bodies[seen.length - 1]), { status: 200 });
+  }) as typeof fetch;
+  const x = new XClient({ consumerKey: 'k', consumerSecret: 's', accessToken: 't', accessSecret: 'u', userId: '1' }, fetchFn);
+  const r = await x.search('host my agent', '5');
+  // A third page is never fetched even though page two carries a next_token: the cap is two pages.
+  assert.equal(seen.length, 2);
+  assert.equal(new URL(seen[1]!).searchParams.get('pagination_token'), 'tok1');
+  assert.equal(new URL(seen[1]!).searchParams.get('since_id'), '5');
+  assert.deepEqual(r.posts.map((p) => p.id), ['20', '19', '18', '17', '16', '15', '14', '13', '12', '11', '10', '9', '8']);
+  assert.equal(r.newestId, '20');
+});

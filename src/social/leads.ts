@@ -4,7 +4,7 @@ import { alertHourly, blocked, loadFiles } from './loops.js';
 import { tell } from './publish.js';
 import { preFilter, type LoopDeps } from './replies.js';
 import type { SocialState } from './state.js';
-import { costOf, XError, type Mention, type XClient } from './x.js';
+import { costOf, SEARCH_MAX_PAGES, XError, type Mention, type XClient } from './x.js';
 
 export const LEADS_TICK_MS = 10 * 60_000;
 export const LEAD_MAX_AGE_MS = 24 * 3_600_000;
@@ -26,12 +26,13 @@ async function searchFrom(
   x: LeadsDeps['x'],
   query: string,
   sinceId: string | undefined,
+  maxPages: number,
 ): Promise<{ posts: Mention[]; newestId?: string; cursorRefused: boolean }> {
   try {
-    return { ...(await x.search(query, sinceId)), cursorRefused: false };
+    return { ...(await x.search(query, sinceId, maxPages)), cursorRefused: false };
   } catch (e) {
     if (!sinceId || !(e instanceof XError) || e.status !== 400 || !/since_id/.test(e.message)) throw e;
-    return { ...(await x.search(query, undefined)), cursorRefused: true };
+    return { ...(await x.search(query, undefined, maxPages)), cursorRefused: true };
   }
 }
 
@@ -113,7 +114,10 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
     if (st.leads.sentToday >= cfg.maxPerDay || st.leads.readsToday + PAGE > cfg.maxReadsPerDay) return;
     if (await blocked(deps, deps.now())) return;
 
-    const r = await searchFrom(deps.x, query, st.leads.cursors[query]);
+    // A second page is only read when the day's budget covers another full page, so the read
+    // count never runs past maxReadsPerDay.
+    const pages = st.leads.readsToday + PAGE * SEARCH_MAX_PAGES <= cfg.maxReadsPerDay ? SEARCH_MAX_PAGES : 1;
+    const r = await searchFrom(deps.x, query, st.leads.cursors[query], pages);
     const posts = [...r.posts].sort((a, b) => (idNum(a.id) < idNum(b.id) ? -1 : 1));
     const newest = r.newestId ?? posts[posts.length - 1]?.id;
     deps.state.update((s) => {

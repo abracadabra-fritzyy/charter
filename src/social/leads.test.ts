@@ -65,13 +65,14 @@ function setup(o: { model?: Model; files?: () => ConfigFiles; results?: Record<s
   const sent: string[] = [];
   const tg: Telegram = { async send(t) { sent.push(t); }, async updates() { return []; } };
   const searches: { query: string; sinceId?: string }[] = [];
+  const pages: (number | undefined)[] = [];
   const posts: string[] = [];
   const results = o.results ?? { 'host my agent': { posts: [post()], newestId: '100' } };
   const x = {
     async post(text: string) { posts.push(text); return '1'; },
     async delete() {},
     async mentions() { return { mentions: [] }; },
-    async search(query: string, sinceId?: string) { searches.push({ query, sinceId }); return results[query] ?? { posts: [] }; },
+    async search(query: string, sinceId?: string, maxPages?: number) { searches.push({ query, sinceId }); pages.push(maxPages); return results[query] ?? { posts: [] }; },
   };
   const model = (o.model ?? fakeModel()) as Model & { prompts: string[] };
   const deps: LeadsDeps = {
@@ -81,7 +82,7 @@ function setup(o: { model?: Model; files?: () => ConfigFiles; results?: Record<s
   };
   const beat = () => state.update((s) => void (s.heartbeatAt = clock.now));
   beat();
-  return { deps, state, sent, searches, posts, model, clock, beat };
+  return { deps, state, sent, searches, pages, posts, model, clock, beat };
 }
 
 test('no leads.json: the loop reads nothing', async () => {
@@ -244,6 +245,29 @@ test('no search once the read budget cannot cover a full page', async () => {
   await leadsTick(t.deps);
   assert.deepEqual(t.searches.map((s) => s.query), ['q1']);
   assert.equal(t.state.get().leads.readsToday, 10);
+});
+
+test('a search past the first page is assessed oldest-first, and the cursor takes the newest post', async () => {
+  const many = Array.from({ length: 13 }, (_, i) => post({ id: String(i + 1), authorId: `a${i}`, authorHandle: `u${i}`, text: `where do I host my agent (${i + 1})?` }));
+  const t = setup({ results: { 'host my agent': { posts: many, newestId: '13' } }, model: fakeModel({ lead: () => ({ lead: false }) }) });
+  await leadsTick(t.deps);
+  // Two pages were asked for: the budget (40 reads) covers both.
+  assert.deepEqual(t.pages, [2]);
+  // Every post from both pages reached the judge, oldest first.
+  const judged = t.model.prompts.filter((p) => p.startsWith('Judge the post')).map((p) => p.match(/agent \((\d+)\)\?/)?.[1]);
+  assert.deepEqual(judged, Array.from({ length: 13 }, (_, i) => String(i + 1)));
+  assert.equal(t.sent.length, 0);
+  const s = t.state.get();
+  assert.equal(s.leads.readsToday, 13);
+  assert.equal(s.leads.cursors['host my agent'], '13');
+});
+
+test('a second page is only read when the day budget covers it', async () => {
+  const t = setup({ files: filesWith({ ...LEADS, queries: ['q1', 'q2'], maxReadsPerDay: 15 }), results: { q1: { posts: Array.from({ length: 10 }, (_, i) => post({ id: String(i + 1), authorId: `a${i}`, authorHandle: `u${i}` })) }, q2: { posts: [post()] } }, model: fakeModel({ lead: () => ({ lead: false }) }) });
+  await leadsTick(t.deps);
+  assert.deepEqual(t.searches.map((s) => s.query), ['q1']);
+  // 15 reads cover one page of 10, not two.
+  assert.deepEqual(t.pages, [1]);
 });
 
 test('a spent Gemini budget stops the run', async () => {
