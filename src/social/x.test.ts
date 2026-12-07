@@ -145,3 +145,27 @@ test('search follows meta.next_token, at most two pages, and keeps the newest id
   assert.deepEqual(r.posts.map((p) => p.id), ['20', '19', '18', '17', '16', '15', '14', '13', '12', '11', '10', '9', '8']);
   assert.equal(r.newestId, '20');
 });
+
+test('search returns the pages already read when a later page fails, flagged partial, and a first-page failure still throws', async () => {
+  const page = (ids: string[], newestId: string, nextToken?: string) => ({
+    data: ids.map((id) => ({ id, text: `post ${id}`, author_id: 'u1', conversation_id: id, created_at: '2026-11-26T10:00:00.000Z' })),
+    includes: { users: [{ id: 'u1', username: 'ada' }] },
+    meta: { newest_id: newestId, ...(nextToken ? { next_token: nextToken } : {}) },
+  });
+  const seen: string[] = [];
+  const fetchFn = (async (url: string | URL) => {
+    seen.push(String(url));
+    if (seen.length === 1) return new Response(JSON.stringify(page(['20', '19', '18', '17', '16', '15', '14', '13', '12', '11'], '20', 'tok1')), { status: 200 });
+    return new Response(JSON.stringify({ title: 'Too Many Requests' }), { status: 429 });
+  }) as typeof fetch;
+  const keys = { consumerKey: 'k', consumerSecret: 's', accessToken: 't', accessSecret: 'u', userId: '1' };
+  const r = await new XClient(keys, fetchFn).search('host my agent', '5');
+  // The ten posts already read come back instead of being discarded, so the caller can count and assess them.
+  assert.equal(seen.length, 2);
+  assert.deepEqual(r.posts.map((p) => p.id), ['20', '19', '18', '17', '16', '15', '14', '13', '12', '11']);
+  assert.equal(r.newestId, '20');
+  assert.equal(r.partial, true);
+  // Nothing was read yet when the first page fails, so it still throws.
+  const failing = (async () => new Response(JSON.stringify({ title: 'Too Many Requests' }), { status: 429 })) as typeof fetch;
+  await assert.rejects(new XClient(keys, failing).search('host my agent', '5'), (e: unknown) => e instanceof XError && e.status === 429);
+});

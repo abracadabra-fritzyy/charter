@@ -144,8 +144,10 @@ export class XClient {
    * Ten posts at most per page, the endpoint's smallest page, since every returned post is charged as a read.
    * Follows `meta.next_token` up to `maxPages` pages, so posts past the first page are not dropped when more
    * than ten match since the cursor; the newest id is the first page's, the newest post overall.
+   * When a later page fails, the pages already read come back with `partial: true` instead of throwing, so the
+   * caller can count and assess what was read; a first-page failure still throws, since nothing was read.
    */
-  async search(query: string, sinceId?: string, maxPages: number = SEARCH_MAX_PAGES): Promise<{ posts: Mention[]; newestId?: string }> {
+  async search(query: string, sinceId?: string, maxPages: number = SEARCH_MAX_PAGES): Promise<{ posts: Mention[]; newestId?: string; partial?: boolean }> {
     const base: Record<string, string> = {
       query: `(${query}) -is:retweet -is:reply lang:en`,
       'tweet.fields': 'conversation_id,created_at,author_id',
@@ -159,7 +161,13 @@ export class XClient {
     let token: string | undefined;
     for (let page = 0; page < maxPages; page++) {
       const q = token === undefined ? base : { ...base, pagination_token: token };
-      const r = (await this.call('GET', '/2/tweets/search/recent', q)) as MentionsBody;
+      let r: MentionsBody;
+      try {
+        r = (await this.call('GET', '/2/tweets/search/recent', q)) as MentionsBody;
+      } catch (e) {
+        if (page === 0) throw e;
+        return { posts, newestId, partial: true };
+      }
       const handles = new Map((r.includes?.users ?? []).map((u) => [u.id, u.username]));
       posts.push(
         ...(r.data ?? []).map((t) => ({

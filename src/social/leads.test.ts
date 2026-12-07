@@ -57,7 +57,7 @@ function fakeModel(o: { lead?: (prompt: string) => unknown; write?: unknown; cap
   };
 }
 
-function setup(o: { model?: Model; files?: () => ConfigFiles; results?: Record<string, { posts: Mention[]; newestId?: string }> } = {}) {
+function setup(o: { model?: Model; files?: () => ConfigFiles; results?: Record<string, { posts: Mention[]; newestId?: string; partial?: boolean }> } = {}) {
   const dataDir = mkdtempSync(join(tmpdir(), 'social-leads-data-'));
   writeFileSync(join(dataDir, 'door-ledger.json'), '[]');
   const clock = { now: NOW };
@@ -260,6 +260,21 @@ test('a search past the first page is assessed oldest-first, and the cursor take
   const s = t.state.get();
   assert.equal(s.leads.readsToday, 13);
   assert.equal(s.leads.cursors['host my agent'], '13');
+});
+
+test('a failed later page still counts its reads, assesses what was read, and holds the cursor', async () => {
+  const many = Array.from({ length: 10 }, (_, i) => post({ id: String(11 + i), authorId: `a${i}`, authorHandle: `u${i}`, text: `where do I host my agent (${11 + i})?` }));
+  const t = setup({ results: { 'host my agent': { posts: many, newestId: '20', partial: true } }, model: fakeModel({ lead: () => ({ lead: false }) }) });
+  t.state.update((s) => void (s.leads.cursors['host my agent'] = '5'));
+  await leadsTick(t.deps);
+  // The ten reads already made reach the budget guard, and the posts are judged oldest-first.
+  const judged = t.model.prompts.filter((p) => p.startsWith('Judge the post')).map((p) => p.match(/agent \((\d+)\)\?/)?.[1]);
+  assert.deepEqual(judged, Array.from({ length: 10 }, (_, i) => String(11 + i)));
+  assert.equal(t.sent.length, 0);
+  const s = t.state.get();
+  assert.equal(s.leads.readsToday, 10);
+  // The cursor is not advanced past the unread older page: the next tick retries it.
+  assert.equal(s.leads.cursors['host my agent'], '5');
 });
 
 test('a second page is only read when the day budget covers it', async () => {

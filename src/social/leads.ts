@@ -27,12 +27,14 @@ async function searchFrom(
   query: string,
   sinceId: string | undefined,
   maxPages: number,
-): Promise<{ posts: Mention[]; newestId?: string; cursorRefused: boolean }> {
+): Promise<{ posts: Mention[]; newestId?: string; cursorRefused: boolean; partial: boolean }> {
   try {
-    return { ...(await x.search(query, sinceId, maxPages)), cursorRefused: false };
+    const r = await x.search(query, sinceId, maxPages);
+    return { ...r, cursorRefused: false, partial: r.partial ?? false };
   } catch (e) {
     if (!sinceId || !(e instanceof XError) || e.status !== 400 || !/since_id/.test(e.message)) throw e;
-    return { ...(await x.search(query, undefined, maxPages)), cursorRefused: true };
+    const r = await x.search(query, undefined, maxPages);
+    return { ...r, cursorRefused: true, partial: r.partial ?? false };
   }
 }
 
@@ -119,10 +121,13 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
     const pages = st.leads.readsToday + PAGE * SEARCH_MAX_PAGES <= cfg.maxReadsPerDay ? SEARCH_MAX_PAGES : 1;
     const r = await searchFrom(deps.x, query, st.leads.cursors[query], pages);
     const posts = [...r.posts].sort((a, b) => (idNum(a.id) < idNum(b.id) ? -1 : 1));
-    const newest = r.newestId ?? posts[posts.length - 1]?.id;
+    // A partial page is still counted and assessed, but the cursor is held: the unread older posts are
+    // retried on the next tick instead of being skipped past.
+    const newest = r.partial ? undefined : (r.newestId ?? posts[posts.length - 1]?.id);
     deps.state.update((s) => {
       s.spendUsdToday += costOf('read', { count: r.posts.length });
       s.leads.readsToday += r.posts.length;
+      if (r.partial) s.log.push({ at: now, kind: 'error', text: `lead search ${query}: a later page failed, ${r.posts.length} posts read, cursor held` });
       if (newest) s.leads.cursors[query] = newest;
       else if (r.cursorRefused) delete s.leads.cursors[query];
       // A query taken out of leads.json loses its cursor.
