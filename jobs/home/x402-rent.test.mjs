@@ -90,6 +90,22 @@ test('renew stops without paying again when a paid tick names no paidThrough', a
   assert.match(w.logs.join('\n'), /no paid time/);
 });
 
+for (const bad of [null, 0]) {
+  test(`renew stops without paying again when a paid tick names paidThrough ${bad}`, async () => {
+    const w = world({ paidIntervals: 1, minutesLeft: 0, payAnswers: [{ status: 200, body: { paidIntervals: 2, paidThrough: bad }, tx: '0xabc' }] });
+    let pays = 0;
+    const pay = w.deps.pay;
+    w.deps.pay = async (...a) => {
+      pays++;
+      return pay(...a);
+    };
+    assert.equal(await renewLoop({ leaseId: LEASE, maxIntervals: 3 }, w.deps), 'no_paid_through');
+    assert.equal(pays, 1, 'the tick is paid once, then renew stops');
+    assert.match(w.logs.join('\n'), /no paid time/);
+    assert.doesNotMatch(w.logs.join('\n'), /1970-01-01/);
+  });
+}
+
 test('renew stops when the lease is over, the door does not know it, or the wallet is blocked', async () => {
   const closed = world({ state: 'closed' });
   closed.lease.closedReason = 'missed_tick';
@@ -282,4 +298,39 @@ test('the default hour cap is 0.02 USDC: 20000 is signed, 20001 is not', () => {
   const req = (amount) => ({ scheme: 'exact', network: BASE, asset: BASE_USDC, payTo: PAYEE, amount });
   assert.equal(policy(2, [req('20000')]).length, 1);
   assert.equal(policy(2, [req('20001')]).length, 0);
+});
+
+test('open reports no paid time instead of 1970 when the rent answer names paidThrough null or 0', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'open-'));
+  const keys = join(dir, 'keys');
+  writeFile(keys, 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMtest\n');
+  const keyFile = join(dir, 'x402.key');
+  writeFile(keyFile, `0x${'1'.repeat(64)}\n`);
+  const env = { CHARTER_DOOR_URL: 'https://door.example', CHARTER_X402_KEY_FILE: keyFile };
+  let paidThrough = null;
+  const realFetch = globalThis.fetch;
+  const realLog = console.log;
+  const lines = [];
+  console.log = (...a) => lines.push(a.join(' '));
+  globalThis.fetch = async (url, init) => {
+    if (String(url).endsWith('/v1/door')) return json(200, { payTo: PAYEE, network: BASE });
+    return json(200, { leaseId: LEASE, paidThrough });
+  };
+  try {
+    for (const bad of [null, 0, undefined]) {
+      paidThrough = bad;
+      lines.length = 0;
+      assert.equal(await main(['open', '--keys', keys], env), 0, `paidThrough ${bad}`);
+      assert.match(lines.join('\n'), /not named by the host/);
+      assert.doesNotMatch(lines.join('\n'), /1970-01-01/);
+    }
+    // Control: a real paid time is still rendered as a date.
+    paidThrough = 1_000_000_000_000 + HOUR;
+    lines.length = 0;
+    assert.equal(await main(['open', '--keys', keys], env), 0);
+    assert.match(lines.join('\n'), /paid through 2001-09-09T02:46:40Z/);
+  } finally {
+    globalThis.fetch = realFetch;
+    console.log = realLog;
+  }
 });
