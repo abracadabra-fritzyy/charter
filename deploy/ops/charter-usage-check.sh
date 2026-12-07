@@ -86,11 +86,26 @@ if biller:
 
 first = not os.path.exists(state_file)
 seen = {"leases": [], "renewed": [], "pitches": [], "decided": []}
+# A state file that does not parse, or not into lists of ids, is treated like a
+# first run: record what is already there, send nothing, and (on --alert) rewrite
+# the state. Otherwise every past lease, renewal and pitch would be announced
+# again at once — and a non-iterable value would kill the script before it wrote
+# anything, so no alert would ever be sent again.
+corrupt = False
 if not first:
     try:
-        seen.update(json.load(open(state_file)))
-    except Exception:
-        pass
+        loaded = json.load(open(state_file))
+        if not isinstance(loaded, dict):
+            raise ValueError("state is not a JSON object")
+        for k in seen:
+            v = loaded.get(k, [])
+            if not isinstance(v, list) or not all(isinstance(x, str) for x in v):
+                raise ValueError(f"{k} is not a list of ids")
+            seen[k] = v
+    except Exception as e:
+        print(f"usage-check: corrupt state {state_file}, treating as a first run: {e}", file=sys.stderr)
+        corrupt = True
+        seen = {"leases": [], "renewed": [], "pitches": [], "decided": []}
 S = {k: set(v) for k, v in seen.items()}
 
 def short(a): return a[:6] + "…" + a[-4:] if a else "unknown"
@@ -131,8 +146,8 @@ for gid, g in sorted(grants.items(), key=lambda kv: kv[1].get("createdAt", 0)):
         lines = [f"{verdict}: grant pitch from \"{name}\"", str(g.get("summary") or "")[:200], str(g.get("reason") or "")[:280]]
         out.append("\n".join(x for x in lines if x))
 
-if first and not (os.environ["USAGE_SHOW_ALL"] == "1" and not alert):
-    out = []  # the first run only records what is already there
+if (first or corrupt) and not (os.environ["USAGE_SHOW_ALL"] == "1" and not alert):
+    out = []  # the first run (or a corrupt state) only records what is already there
 if alert:
     tmp = state_file + ".tmp"
     json.dump({k: sorted(v) for k, v in S.items()}, open(tmp, "w"))
