@@ -189,6 +189,26 @@ test('I2: rent takes the first offer in the door\'s order it can use: never one 
   assert.ok(!door.calls.some((c) => c.startsWith('POST') || c.startsWith('PAY')));
 });
 
+test('rent --urls with an invalid list exits 2 with usage before any door call', async () => {
+  const bad = [
+    'ftp://x',
+    'https://a,https://b,https://c,https://d,https://e,https://f',
+    'https://a,,https://b',
+    'not-a-url',
+    `https://e.com/${'a'.repeat(2000)}`,
+  ];
+  for (const urls of bad) {
+    const clock = { t: 1_000_000 };
+    const door = fakeDoor({ clock });
+    const r = await cli(['rent', '--urls', urls, '--max-intervals', '1'], { CHARTER_KEY_FILE: keyFile() }, door, clock);
+    assert.equal(r.code, 2, urls);
+    assert.match(r.err, /--urls must name 1 to 5 http\(s\) URLs/, urls);
+    assert.match(r.err, /^usage:/m);
+    assert.deepEqual(door.calls, [], urls);
+    assert.deepEqual(door.built, [], urls);
+  }
+});
+
 test('rent refuses an offer dearer than CHARTER_MAX_TICK before opening anything', async () => {
   const clock = { t: 1_000_000 };
   const door = fakeDoor({ clock });
