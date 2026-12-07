@@ -189,6 +189,22 @@ test('GET: the page view never carries sshKeys or homeId; the owner view does ca
   s.close();
 });
 
+test('GET /v1/allowances/:id expires a stale waiting allowance instead of offering approval', async () => {
+  const s = await start();
+  try {
+    const a = await made(s);
+    const fresh = await s.call('GET', `/v1/allowances/${a.allowanceId}`);
+    assert.equal(fresh.status, 200);
+    assert.equal(((await fresh.json()) as { state: string }).state, 'waiting');
+    s.clock.t += 7 * 86_400_000 + 1;
+    const stale = await s.call('GET', `/v1/allowances/${a.allowanceId}`);
+    assert.equal(stale.status, 200);
+    assert.equal(((await stale.json()) as { state: string }).state, 'expired');
+  } finally {
+    s.close();
+  }
+});
+
 test('POST permission: approves a waiting allowance, then 409 not_waiting', async () => {
   const s = await start();
   const a = await made(s);
