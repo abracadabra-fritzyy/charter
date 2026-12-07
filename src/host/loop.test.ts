@@ -393,6 +393,31 @@ test('reconcile re-creates a paid home whose container is gone and counts the re
   assert.equal(store.get('h')!.restarts, 1);
 });
 
+test('reconcile stamps startedAt when it restarts a dead home, so the next tick tends it', async () => {
+  const store = new LeaseStore();
+  store.put(homeLease({ id: 'h', startedAt: undefined }));
+  const homes = homeStore({ homeId: HOME_ID, paidOnce: true });
+  const access = { ssh: { host: 'abc.anon', port: 22, user: 'tenant' } };
+  const calls: string[] = [];
+  const { r } = fakeRunner({
+    alive: async () => false,
+    stop: async (id) => void calls.push(`stop ${id}`),
+    ensureHome: async (id) => (calls.push(`ensureHome ${id}`), { homeId: id, port: 22000, createdAt: 0, paidOnce: true }),
+    create: async (id, job) => void calls.push(`create ${id} ${job.image}`),
+    start: async (id) => void calls.push(`start ${id}`),
+    publishHome: async (id) => void calls.push(`publish ${id}`),
+    homeAccess: async () => access,
+  });
+  await reconcile({ store, runner: r, homes, now: () => T0 + 1000 });
+  assert.deepEqual(calls, ['stop h', `ensureHome ${HOME_ID}`, 'create h charter-home', 'start h', `publish ${HOME_ID}`]);
+  assert.equal(store.get('h')!.state, 'running');
+  assert.equal(store.get('h')!.restarts, 1);
+  assert.equal(store.get('h')!.startedAt, T0 + 1000, 'the restart is a start the loop can see');
+  // One tick pass tends the restarted home and fills its access.
+  await windowTick({ store, runner: r, homes, now: () => T0 + 2000 });
+  assert.deepEqual(store.get('h')!.access, access);
+});
+
 test('reconcile closes a home it cannot re-create as host_restart, keeping a paid disk', async () => {
   const store = new LeaseStore();
   store.put(homeLease({ id: 'h' }));
