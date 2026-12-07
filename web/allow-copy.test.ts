@@ -53,6 +53,31 @@ test('the page passes a start an hour back and gates its cancel words', () => {
   assert.match(src, /Charter uses it only to pay for this home/);
 });
 
+test('the allow page cancel button is never rendered hidden', () => {
+  const src = readFileSync(new URL('./allow.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(src, /id="cancel"[^>]*hidden/);
+  assert.doesNotMatch(src, /hidden[^>]*id="cancel"/);
+});
+
+test('the done view shows the cancel button', () => {
+  const src = readFileSync(new URL('./allow.ts', import.meta.url), 'utf8');
+  const done = src.slice(src.indexOf('function doneHtml'), src.indexOf('function waitingHtml'));
+  assert.match(done, /id="cancel"/);
+  assert.match(done, /id="cancel-status"/);
+});
+
+test('showDone re-attaches the revoke listener on every render', () => {
+  const src = readFileSync(new URL('./allow.ts', import.meta.url), 'utf8');
+  const showDone = src.slice(src.indexOf('const showDone'), src.indexOf('if (view.state'));
+  assert.match(showDone, /#cancel/);
+  assert.match(showDone, /requestRevoke/);
+});
+
+test('the waiting cancel handler says when there is nothing to cancel yet', () => {
+  const src = readFileSync(new URL('./allow.ts', import.meta.url), 'utf8');
+  assert.match(src, /Nothing to cancel yet/);
+});
+
 test('no copy has an em dash', () => {
   const all = [BEFORE_YOU_START, stopWords(false), stopWords(true), ...['waiting', 'approved', 'active', 'short', 'spent_for_period', 'stopping', 'refused', 'ended', 'expired'].map((s) => stateWords(s)), ...['not_waiting', 'permission_in_use', 'not_found', 'x'].map((e) => errorWords(e))];
   for (const s of all) assert.ok(!s.includes(String.fromCharCode(0x2014)) && !s.includes(String.fromCharCode(0x2013)), s);
