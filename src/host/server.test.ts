@@ -50,15 +50,16 @@ const DOOR = privateKeyToAccount(('0x' + '11'.repeat(32)) as `0x${string}`);
  * the door calls them: signed. `post` and `get` take the handler's short names (`/open`, `/tick` with the lease
  * id in the body, `/leases/...`) and send them to the app's routes.
  */
-async function setup(over: Partial<Runner> = {}, maxLeases?: number, maxHomes?: number, homes?: HomeStore, log: (m: string) => void = () => undefined) {
-  const store = new LeaseStore();
+async function setup(over: Partial<Runner> = {}, maxLeases?: number, maxHomes?: number, homes?: HomeStore, log: (m: string) => void = () => undefined, extra: { store?: LeaseStore; offer?: Offer } = {}) {
+  const store = extra.store ?? new LeaseStore();
+  const offer = extra.offer ?? OFFER;
   const { r, calls } = fakeRunner(over);
   const app = hostHttpApp({
-    store, runner: r, offer: OFFER, now: () => T0, log,
+    store, runner: r, offer, now: () => T0, log,
     ...(homes ? { homes } : {}),
     ...(maxLeases === undefined ? {} : { maxLeases }),
     ...(maxHomes === undefined ? {} : { maxHomes }),
-    door: () => DOOR.address, origin: () => ORIGIN, tickGate: stubGate(() => OFFER.tickPrice), offerJson: () => ({}),
+    door: () => DOOR.address, origin: () => ORIGIN, tickGate: stubGate(() => offer.tickPrice), offerJson: () => ({}),
   });
   const server = app.listen(0, '127.0.0.1');
   await new Promise((res) => server.once('listening', res));
@@ -202,6 +203,25 @@ test('POST /tick: index 0 pays one interval, a repeat is a duplicate, index 3 is
     assert.equal(skip.status, 409);
     assert.equal(skip.body.error, 'out_of_order');
     assert.equal(t.store.get(leaseId)!.paidIntervals, 1);
+  } finally {
+    t.done();
+  }
+});
+
+test('a host restart with a changed CHARTER_INTERVAL_SECONDS still pays the interval pinned at open (#279)', async () => {
+  const t = await setup({}, undefined, undefined, undefined, () => undefined, { offer: { ...OFFER, intervalSeconds: 3600 } });
+  try {
+    const leaseId = await opened(t);
+    assert.equal(t.store.get(leaseId)!.intervalSeconds, 3600, 'the open pins the interval, like the price');
+    // The operator restarts the host with a shorter interval: a new app, the same store.
+    const restarted = await setup({}, undefined, undefined, undefined, () => undefined, { store: t.store, offer: { ...OFFER, intervalSeconds: 1800 } });
+    try {
+      const r = await restarted.post(restarted.urls.tick, '/tick', { leaseId, index: 0 });
+      assert.equal(r.status, 200);
+      assert.deepEqual(r.body, { paidIntervals: 1, paidThrough: T0 + 3_600_000, duplicate: false });
+    } finally {
+      restarted.done();
+    }
   } finally {
     t.done();
   }

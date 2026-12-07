@@ -124,7 +124,6 @@ export function openHandler(deps: HostDeps): express.RequestHandler {
 /** `POST` tick of `:id`, body `{ index }`: records a paid interval, and on tick 0 starts the job. */
 export function tickHandler(deps: HostDeps): express.RequestHandler {
   const { store, runner, offer, now } = deps;
-  const intervalMs = offer.intervalSeconds * 1000;
   const log = deps.log ?? ((msg: string) => console.error(msg));
 
   return async (req, res) => {
@@ -135,6 +134,10 @@ export function tickHandler(deps: HostDeps): express.RequestHandler {
     }
     const lease = store.get(leaseId);
     if (!lease) return void res.status(404).json({ error: 'not_found' });
+    // The interval is the one pinned when the lease opened, not the offer's live one: the door pays from its
+    // open-time snapshot, so a host restarted with a changed CHARTER_INTERVAL_SECONDS must credit the same
+    // interval the door paid for. A lease opened before the pin existed falls back to the live offer.
+    const intervalMs = (lease.intervalSeconds ?? offer.intervalSeconds) * 1000;
     // A job only runs once tick 0 is paid, so a done lease always has its ticks: nothing more is owed.
     if (lease.state === 'done') return void res.status(409).json({ error: 'lease_done' });
     let r: ReturnType<typeof onTick>;

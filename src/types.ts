@@ -67,6 +67,12 @@ export interface Lease {
    * the host never reaches a running lease; a cut does (`leaseTickPrice`).
    */
   tickPrice?: string;
+  /**
+   * Seconds per interval, fixed when the lease opened. The door pays from the snapshot it took at open, so a
+   * host that restarts with a changed interval must still credit a tick with the interval the lease opened
+   * at; a lease opened before this field existed falls back to the offer's live interval.
+   */
+  intervalSeconds?: number;
   closedReason?: CloseReason;
   outputParts?: number;
   /** Home lease only: the id of the persistent home (from the key set), so a later lease finds the same disk. */
