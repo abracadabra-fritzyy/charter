@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CapitalBook, capitalAtRisk } from './capital.js';
@@ -22,6 +22,33 @@ test('locked is deposits signed minus withdrawn, per host, never below 0, and su
   const again = new CapitalBook(file);
   assert.equal(again.locked(A), 600_000n);
   assert.equal(again.locked(B), 0n);
+});
+
+test('a corrupt capital file logs loudly and starts with an empty book instead of killing boot (#275)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'capital-'));
+  const logged: string[] = [];
+  const origError = console.error;
+  console.error = (...args: unknown[]) => { logged.push(args.join(' ')); };
+  try {
+    const truncated = join(dir, 'truncated.json');
+    writeFileSync(truncated, '{"abc": "100');
+    assert.equal(new CapitalBook(truncated).locked(A), 0n);
+    const badValue = join(dir, 'bad-value.json');
+    writeFileSync(badValue, JSON.stringify({ [A]: 'lots' }));
+    assert.equal(new CapitalBook(badValue).locked(A), 0n);
+    const badShape = join(dir, 'bad-shape.json');
+    writeFileSync(badShape, 'null');
+    assert.equal(new CapitalBook(badShape).locked(A), 0n);
+    // The book stays usable after a corrupt load: a deposit saves valid JSON again.
+    const book = new CapitalBook(truncated);
+    book.deposited(A, 100_000n);
+    assert.equal(new CapitalBook(truncated).locked(A), 100_000n);
+  } finally {
+    console.error = origError;
+  }
+  assert.equal(logged.length, 4);
+  assert.match(logged[0] as string, /truncated\.json/);
+  assert.match(logged[0] as string, /empty book/);
 });
 
 test('R10: a host whose deposits are mostly charged still gets a top-up, and the proven cap counts only its unspent balance', () => {

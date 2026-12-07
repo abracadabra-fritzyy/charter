@@ -1,6 +1,7 @@
 // What the door has put into each host's channels and not taken back: the capital allocator's `locked`.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
+import { errorReason } from './redact.js';
 
 /** The capital file's name inside the door data dir. */
 export const CAPITAL_FILE = 'capital.json';
@@ -21,7 +22,18 @@ export class CapitalBook {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') return;
       throw e;
     }
-    for (const [hostId, v] of Object.entries(JSON.parse(raw) as Record<string, string>)) this.hosts.set(hostId, BigInt(v));
+    try {
+      for (const [hostId, v] of Object.entries(JSON.parse(raw) as Record<string, string>)) this.hosts.set(hostId, BigInt(v));
+    } catch (e) {
+      // A corrupt book must not keep the door from serving renters — same family as a corrupt
+      // usage-seen state, and the referral-ops load a few lines above in main.ts. Start empty
+      // and say so loudly: what was locked is forgotten, so the allocator may over-deposit
+      // until the boot resync (payer.resyncAll in main.ts) re-derives channel state. The
+      // corrupt file is left in place for the operator to inspect; the next deposit rewrites
+      // it whole. (A half-loaded book is cleared, not kept.)
+      this.hosts.clear();
+      console.error(`charter-door: corrupt capital file ${this.file} ignored (${errorReason(e)}); starting with an empty book`);
+    }
   }
 
   locked(hostId: string): bigint {
