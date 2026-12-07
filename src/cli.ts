@@ -198,7 +198,8 @@ function checkPrice(o: DoorOffer, cap: Micro): void {
 
 async function offersCommand(rest: string[], env: Env, d: CliDeps): Promise<number> {
   const { values } = parseArgs({ args: rest, options: { door: { type: 'string' } }, strict: true });
-  const c = await d.client({ doorUrl: doorUrl(values.door, env), maxTickMicro: maxTick(env) });
+  // A free read: see statusCommand — the cap is never parsed here.
+  const c = await d.client({ doorUrl: doorUrl(values.door, env), maxTickMicro: DEFAULT_MAX_TICK });
   const offers = (await read(c, '/v1/offers')) as DoorOffer[];
   if (offers.length === 0) {
     d.out('no listed offers');
@@ -352,7 +353,9 @@ async function statusCommand(rest: string[], env: Env, d: CliDeps): Promise<numb
     strict: true,
   });
   if (positionals.length !== 1) throw new UsageError('status takes <leaseId>');
-  const c = await d.client({ doorUrl: doorUrl(values.door, env), maxTickMicro: maxTick(env) });
+  // A free read: a malformed CHARTER_MAX_TICK must not break it, so the cap is never parsed here
+  // (only rent and renew pay, and they parse it). The client still takes a cap; the default applies.
+  const c = await d.client({ doorUrl: doorUrl(values.door, env), maxTickMicro: DEFAULT_MAX_TICK });
   const { lease, offer } = (await read(c, leasePath(positionals[0]!))) as { lease: Lease; offer?: DoorOffer };
   if (values.json) {
     d.out(
@@ -404,7 +407,8 @@ async function referralCommand(rest: string[], env: Env, d: CliDeps): Promise<nu
   if (!isAddress(address) || address.toLowerCase() === '0x' + '0'.repeat(40)) {
     throw new Error(`${address} is not a referral address: 0x plus 40 hex, and a mixed-case one must match its checksum`);
   }
-  const c = await d.client({ doorUrl: doorUrl(values.door, env), maxTickMicro: maxTick(env) });
+  // A free read: see statusCommand — the cap is never parsed here.
+  const c = await d.client({ doorUrl: doorUrl(values.door, env), maxTickMicro: DEFAULT_MAX_TICK });
   const a = (await read(c, referralPath(address))) as ReferralAnswer;
   if (values.json) {
     d.out(JSON.stringify(a));

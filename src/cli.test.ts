@@ -359,6 +359,22 @@ test('with no CHARTER_MAX_TICK the cap is 0.02 USDC: rent pays up to 20000 a tic
   assert.equal(door.built[0]!.maxTickMicro, 20_000n);
 });
 
+test('a malformed CHARTER_MAX_TICK does not break the read-only commands', async () => {
+  const clock = { t: 0 };
+  const offersDoor = fakeDoor({ clock });
+  const offers = await cli(['offers'], { CHARTER_MAX_TICK: 'abc' }, offersDoor, clock);
+  assert.equal(offers.code, 0, offers.err);
+  assert.equal(offersDoor.built[0]!.maxTickMicro, 20_000n);
+  const statusDoor = fakeDoor({ paidIntervals: 2, clock });
+  const status = await cli(['status', LEASE, '--json'], { CHARTER_MAX_TICK: '10x' }, statusDoor, clock);
+  assert.equal(status.code, 0, status.err);
+  assert.equal(statusDoor.built[0]!.maxTickMicro, 20_000n);
+  const referralDoor = fakeDoor({ clock, referrals: { [REF]: REF_ANSWER } });
+  const referral = await cli(['referral', REF], { CHARTER_MAX_TICK: 'abc' }, referralDoor, clock);
+  assert.equal(referral.code, 0, referral.err);
+  assert.equal(referralDoor.built[0]!.maxTickMicro, 20_000n);
+});
+
 test('rent --referral sends the referral, lower case, in the open body', async () => {
   const clock = { t: 1_000_000 };
   const door = fakeDoor({ clock });
