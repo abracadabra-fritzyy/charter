@@ -165,7 +165,8 @@ const utc = (ms) => new Date(ms).toISOString().slice(0, 19) + 'Z';
 /**
  * Pays a lease's ticks as they come due until the lease is over or `maxIntervals` are paid. A tick is due
  * half an interval before the paid time ends, as the door's docs ask. Returns why it stopped:
- * `max` | `once` | `over` (the lease closed or finished) | `unknown` (not a door lease) | `blocked`.
+ * `max` | `once` | `over` (the lease closed or finished) | `unknown` (not a door lease) | `blocked` |
+ * `no_paid_through` (the host accepted a tick but named no paid time, so no further tick is paid).
  *
  * deps: `get(path)` and `pay(path, json)` answer `{ status, body }`; `now()` is epoch ms; `sleep(ms)`;
  * `log(line)`; `paidThroughFile()` answers the box's own clock file as epoch ms, or undefined.
@@ -223,6 +224,13 @@ export async function renewLoop({ leaseId, maxIntervals = 720, once = false }, d
     if (t.status === 200) {
       failures = 0;
       paid++;
+      if (t.body.paidThrough === undefined) {
+        // The host accepted the tick but named no paid time: the contract says a tenant that gets none
+        // pays no further tick (host-api.ts), so stop here instead of paying at once every iteration
+        // (through would be 0) — the TOON payer does the same (run-lease.ts, no_paid_through).
+        log(`renew: tick ${index} paid${t.tx ? ` (${t.tx})` : ''}, but the host named no paid time, so no further tick is paid.`);
+        return 'no_paid_through';
+      }
       log(`renew: tick ${index} paid${t.tx ? ` (${t.tx})` : ''}; paid through ${utc(t.body.paidThrough)}; ${paid} of ${maxIntervals}`);
       if (once) return 'once';
       if (paid >= maxIntervals) {
@@ -412,7 +420,7 @@ export async function main(argv, env) {
       console.error(`open refused ${r.status}: ${JSON.stringify(r.body)}${r.reason ? ` (${r.reason})` : ''}. A non-2xx never settles.${r.body?.leaseId ? ` The lease ${r.body.leaseId} exists unpaid: pay index 0 within 90 s or let it lapse.` : ''}`);
       return 1;
     }
-    log(`home open: lease ${r.body.leaseId}, first interval paid${r.tx ? ` (${r.tx})` : ''}, paid through ${utc(r.body.paidThrough)}`);
+    log(`home open: lease ${r.body.leaseId}, first interval paid${r.tx ? ` (${r.tx})` : ''}, paid through ${r.body.paidThrough === undefined ? 'not named by the host (renew will pay no further tick)' : utc(r.body.paidThrough)}`);
     log(`next: GET ${door}/v1/leases/${r.body.leaseId} until lease.access.ssh is set (about a minute), then ssh in and run \`charter-x402 renew\` there, or keep paying from here with: charter-x402 renew --lease ${r.body.leaseId}`);
     console.log(JSON.stringify({ leaseId: r.body.leaseId, paidThrough: r.body.paidThrough }));
     return 0;

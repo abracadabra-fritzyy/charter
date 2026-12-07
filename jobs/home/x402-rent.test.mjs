@@ -77,6 +77,19 @@ test('renew trusts the box clock file when it is ahead of the door: a tick paid 
   assert.ok(w.slept.length > 0, 'it waited instead of paying index 2 again');
 });
 
+test('renew stops without paying again when a paid tick names no paidThrough', async () => {
+  const w = world({ paidIntervals: 1, minutesLeft: 0, payAnswers: [{ status: 200, body: { paidIntervals: 2 }, tx: '0xabc' }] });
+  let pays = 0;
+  const pay = w.deps.pay;
+  w.deps.pay = async (...a) => {
+    pays++;
+    return pay(...a);
+  };
+  assert.equal(await renewLoop({ leaseId: LEASE }, w.deps), 'no_paid_through');
+  assert.equal(pays, 1, 'the tick is paid once, then renew stops');
+  assert.match(w.logs.join('\n'), /no paid time/);
+});
+
 test('renew stops when the lease is over, the door does not know it, or the wallet is blocked', async () => {
   const closed = world({ state: 'closed' });
   closed.lease.closedReason = 'missed_tick';
