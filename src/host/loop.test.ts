@@ -443,6 +443,21 @@ test('reconcile keeps a home docker already brought back', async () => {
   assert.deepEqual(store.get('h'), before);
 });
 
+test('reconcile stamps startedAt on a running lease whose container is already back', async () => {
+  const store = new LeaseStore();
+  store.put(lease({ id: 'a', paidThrough: T0 + 30_000, startedAt: undefined }));
+  const calls: string[] = [];
+  const note = (name: string) => async () => void calls.push(name);
+  const { r, stops } = fakeRunner({
+    alive: async () => true, create: note('create'), start: note('start'),
+  });
+  await reconcile({ store, runner: r, now: () => T0 + 1000 });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(stops, []);
+  assert.equal(store.get('a')!.state, 'running');
+  assert.equal(store.get('a')!.startedAt, T0 + 1000);
+});
+
 test('reconcile closes a home still waiting on its first tick as a job is', async () => {
   const store = new LeaseStore();
   store.put(homeLease({ id: 'h', state: 'awaiting_first_tick', paidIntervals: 0, paidThrough: undefined, startedAt: undefined }));
