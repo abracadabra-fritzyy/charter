@@ -1,4 +1,4 @@
-import { appendFileSync, renameSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, openSync, readSync, renameSync, statSync } from 'node:fs';
 import type { NextFunction, Request, Response } from 'express';
 
 /**
@@ -76,8 +76,24 @@ export function fileRequestSink(file: string, maxBytes: number = REQUEST_LOG_MAX
   let size = 0;
   try {
     size = statSync(file).size;
+    if (size > 0) {
+      // A crash or a full disk can cut the last append short, leaving a partial line with no newline.
+      // End it now, so the next entry starts on a line of its own instead of gluing onto the fragment
+      // and being lost with it.
+      const fd = openSync(file, 'r');
+      try {
+        const last = Buffer.alloc(1);
+        readSync(fd, last, 0, 1, size - 1);
+        if (last[0] !== 0x0a) {
+          appendFileSync(file, '\n', { mode: 0o600 });
+          size += 1;
+        }
+      } finally {
+        closeSync(fd);
+      }
+    }
   } catch {
-    // No log yet.
+    // No log yet, or it cannot be read: the first append reports what it must.
   }
   return (e) => {
     const line = `${JSON.stringify(e)}\n`;

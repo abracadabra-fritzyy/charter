@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
@@ -118,4 +118,15 @@ test('the file sink picks up the size of a log left by the last run', () => {
   assert.ok(!existsSync(`${file}.1`));
   again(entry('/c'));
   assert.ok(existsSync(`${file}.1`));
+});
+
+test('the file sink ends a torn last line before the next entry, so the entry stays parseable', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'reqlog-')), 'requests.jsonl');
+  // A crash or a full disk cut the last append short: a partial line with no newline.
+  writeFileSync(file, '{"t":"2026-11-08T00:00:00.000Z","m":"GET","p":"/a","s":2');
+  const sink = fileRequestSink(file);
+  sink(entry('/b'));
+  const lines = readFileSync(file, 'utf8').split('\n');
+  assert.equal(lines.length, 3);
+  assert.equal((JSON.parse(lines[1]!) as RequestEntry).p, '/b');
 });
