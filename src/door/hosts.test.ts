@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -639,6 +639,16 @@ test('C2: registry.drop marks a host dropped for good: a running registry sees i
   assert.equal(again.get(id)!.state, 'dropped');
   assert.deepEqual(again.register('https://a.example', T0 + 20), { hostId: id, state: 'dropped' });
   assert.deepEqual(again.dueProbes(T0 + 10 * DAY, 0, 10), [other]);
+});
+
+test('a torn drops tail does not swallow the next drop the operator writes', () => {
+  const { reg, file } = registry();
+  const id = withRecord(reg, 'a', 1, 0);
+  // A previous drop cut short mid-append: a partial line with no newline.
+  appendFileSync(`${file}.drops`, 'abc123');
+  HostRegistry.drop(file, id, T0 + 5);
+  assert.equal(reg.get(id)!.state, 'dropped', 'the drop the operator wrote is applied by the running door');
+  assert.equal(new HostRegistry(file).get(id)!.state, 'dropped', 'and survives a restart');
 });
 
 test('C2: probeResult does not revive a host dropped by the operator while a probe was in flight', () => {

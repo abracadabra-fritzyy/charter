@@ -1,6 +1,6 @@
 // The door's registry of hosts anyone may register, and how much of its capital each may lock up.
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { dirname } from 'node:path';
 import type { Offer } from '../types.js';
@@ -166,6 +166,33 @@ const fromJson = (s: string): unknown =>
 /** The operator's drops beside the registry file: one `<hostId> <epoch ms>` line each, so another process can write it. */
 const dropsFileOf = (file: string): string => `${file}.drops`;
 
+/**
+ * Appends one line, ending a torn tail first. A drop cut short mid-append leaves a partial line with no newline;
+ * refreshDrops only honours a line whose first field is a known hostId and whose second is digits, so a drop
+ * glued onto that tail would never drop its host, even though `charter-door hosts drop` told the operator it
+ * did. The writer ends the torn line here; the running door's reader cannot, since a tail it sees may still be
+ * being written.
+ */
+function appendLine(file: string, line: string): void {
+  let prefix = '';
+  try {
+    const fd = openSync(file, 'r');
+    try {
+      const size = fstatSync(fd).size;
+      if (size > 0) {
+        const last = Buffer.alloc(1);
+        readSync(fd, last, 0, 1, size - 1);
+        if (last[0] !== 0x0a) prefix = '\n';
+      }
+    } finally {
+      closeSync(fd);
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+  }
+  appendFileSync(file, prefix + line, { mode: 0o600 });
+}
+
 /** Every host the door knows, by hostId: a JSON file rewritten whole through a temp file and a rename. */
 export class HostRegistry {
   private readonly hosts = new Map<string, HostRecord>();
@@ -196,7 +223,7 @@ export class HostRegistry {
   static drop(file: string, hostId: string, at: number): void {
     if (!/^[0-9a-f]{64}$/.test(hostId)) throw new Error('a hostId is 64 lowercase hex digits');
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-    appendFileSync(dropsFileOf(file), `${hostId} ${at}\n`, { mode: 0o600 });
+    appendLine(dropsFileOf(file), `${hostId} ${at}\n`);
   }
 
   /** Applies operator drops not applied yet, when the drops file has changed. */
