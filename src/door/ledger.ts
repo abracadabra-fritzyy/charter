@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Micro, Offer } from '../types.js';
 
@@ -253,7 +253,7 @@ export class DoorLedger {
   tickTx(leaseId: string, tx: string, at: number): void {
     try {
       const tick = this.leases.get(leaseId)?.ticksPaidByRenter ?? 0;
-      appendFileSync(join(dirname(this.file), TICK_TXS_FILE), JSON.stringify({ leaseId, tick, tx, at }) + '\n');
+      appendLine(join(dirname(this.file), TICK_TXS_FILE), JSON.stringify({ leaseId, tick, tx, at }) + '\n');
     } catch {
       // Dropped on purpose.
     }
@@ -478,4 +478,30 @@ function readIfThere(file: string): string | undefined {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw e;
   }
+}
+
+/**
+ * Appends one line, ending a torn tail first. An append cut short (a crash or a full disk mid-write) leaves a
+ * partial line with no newline; the tick-txs reader skips a line it cannot parse, so the next settled tick glued
+ * onto that tail would be lost with it, and the lease's newest settlement transaction would never be recorded.
+ * The writer ends the torn line here; a reader cannot, since a tail it sees may still be being written.
+ */
+function appendLine(file: string, line: string): void {
+  let prefix = '';
+  try {
+    const fd = openSync(file, 'r');
+    try {
+      const size = fstatSync(fd).size;
+      if (size > 0) {
+        const last = Buffer.alloc(1);
+        readSync(fd, last, 0, 1, size - 1);
+        if (last[0] !== 0x0a) prefix = '\n';
+      }
+    } finally {
+      closeSync(fd);
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+  }
+  appendFileSync(file, prefix + line);
 }

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DoorLedger, TICK_TXS_FILE } from './ledger.js';
@@ -33,4 +33,17 @@ test('tickTx never throws', () => {
   l.renterTick('L1');
   assert.doesNotThrow(() => l.tickTx('L1', H, 5));
   assert.equal(l.get('L1')!.ticksPaidByRenter, 1);
+});
+
+test('a torn tick-txs tail does not swallow the next tick transaction', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tx-'));
+  const l = new DoorLedger(join(dir, 'ledger.json'));
+  open(l, 'L1');
+  l.renterTick('L1');
+  // A previous append cut short mid-write: a partial line with no newline.
+  appendFileSync(join(dir, TICK_TXS_FILE), '{"leaseId":"L1","tick":1,"tx":"0x');
+  l.renterTick('L1');
+  l.tickTx('L1', H, 5);
+  const lines = readFileSync(join(dir, TICK_TXS_FILE), 'utf8').trim().split('\n');
+  assert.deepEqual(JSON.parse(lines.at(-1)!), { leaseId: 'L1', tick: 2, tx: H, at: 5 }, 'the settled tick after the torn tail is recorded on its own line');
 });
