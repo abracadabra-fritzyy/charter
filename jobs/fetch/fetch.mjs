@@ -5,7 +5,7 @@ import { chromium } from 'playwright';
 import { writeFile } from 'node:fs/promises';
 import { checkUrl } from './guard.mjs';
 import { chromiumArgs } from './launch.mjs';
-import { redirectRequest } from './redirect.mjs';
+import { redirectRequest, routeFetchOptions } from './redirect.mjs';
 
 const MAX_URLS = 5;
 const MAX_TEXT_BYTES = 32 * 1024;
@@ -86,7 +86,7 @@ async function main() {
         }
         let response;
         try {
-          response = await route.fetch({ url, maxRedirects: 0, method, headers, ...(postData ? { postData } : {}) });
+          response = await route.fetch(routeFetchOptions({ url, method, postData, headers }));
         } catch {
           return route.abort('failed');
         }
