@@ -188,6 +188,30 @@ test('CHARTER_HOME_ROOT turns root homes on, only under gVisor, and the offer sa
   assert.throws(() => loadConfig({ ...HOME_ENV, CHARTER_RUNTIME: 'runc', CHARTER_HOME_ROOT: '1' }), /CHARTER_HOME_ROOT/);
 });
 
+test('a flag variable refuses a value that is not 1, true or yes, instead of silently reading as off', () => {
+  for (const on of ['1', 'true', 'yes', ' TRUE ']) {
+    assert.equal(loadConfig({ ...ENV, CHARTER_HIDDEN_HOST: on }).offer.hiddenHost, true, on);
+  }
+  assert.equal(loadConfig({ ...ENV, CHARTER_HIDDEN_HOST: '' }).offer.hiddenHost, false);
+  for (const bad of ['on', 'ture', '0', 'false', 'no', 'off', 'enabled']) {
+    assert.throws(() => loadConfig({ ...ENV, CHARTER_HIDDEN_HOST: bad }), /CHARTER_HIDDEN_HOST must be 1, true or yes/, bad);
+    assert.throws(
+      () => loadConfig({ ...HOME_ENV, CHARTER_RUNTIME: 'runsc', CHARTER_HOME_ROOT: bad }),
+      /CHARTER_HOME_ROOT must be 1, true or yes/,
+      bad,
+    );
+    // With a public host the onion is off unless the flag turns it on, so a typo there
+    // used to drop the onion service without a word; without one it is checked too.
+    assert.throws(
+      () => loadConfig({ ...HOME_ENV, CHARTER_HOME_PUBLIC_HOST: '37.27.86.235', CHARTER_HOME_ONION: bad }),
+      /CHARTER_HOME_ONION must be 1, true or yes/,
+      bad,
+    );
+    assert.throws(() => loadConfig({ ...HOME_ENV, CHARTER_HOME_ONION: bad }), /CHARTER_HOME_ONION must be 1, true or yes/, bad);
+  }
+  assert.equal(loadConfig({ ...HOME_ENV, CHARTER_HOME_PUBLIC_HOST: '37.27.86.235', CHARTER_HOME_ONION: 'true' }).home?.onion, true);
+});
+
 test('charter-hermes alone also needs CHARTER_MAX_HOMES', () => {
   assert.throws(() => loadConfig({ ...ENV, CHARTER_ALLOW_IMAGES: 'charter-job-fetch,charter-hermes' }), /CHARTER_MAX_HOMES/);
   const c = loadConfig({ ...HOME_ENV, CHARTER_ALLOW_IMAGES: 'charter-home,charter-hermes' });

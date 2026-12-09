@@ -90,9 +90,12 @@ function price(env: Record<string, string | undefined>, name: string, dflt: Micr
   return BigInt(v);
 }
 
+/** A boolean switch: unset or empty is off, `1`, `true` or `yes` is on, and anything else refuses to start. */
 function flag(env: Record<string, string | undefined>, name: string): boolean {
   const v = env[name]?.trim().toLowerCase();
-  return v === '1' || v === 'true' || v === 'yes';
+  if (v === undefined || v === '') return false;
+  if (v === '1' || v === 'true' || v === 'yes') return true;
+  throw new Error(`${name} must be 1, true or yes to turn it on (unset it to leave it off)`);
 }
 
 /** A dotted IPv4 address, each octet 0-255. `docker run -p <host>:<port>:2222` binds it, and docker takes only an IP there. */
@@ -165,7 +168,8 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
     }
     const webListenPort = num(env, 'CHARTER_HOME_WEB_LISTEN_PORT', 7402);
     if (webListenPort > 65535) throw new Error('CHARTER_HOME_WEB_LISTEN_PORT must be a port number');
-    const onion = publicHost === undefined || flag(env, 'CHARTER_HOME_ONION');
+    const onionFlag = flag(env, 'CHARTER_HOME_ONION');
+    const onion = publicHost === undefined || onionFlag;
     const socksPort = num(env, 'CHARTER_HOME_SOCKS_PORT', 9050);
     if (socksPort > 65535) throw new Error('CHARTER_HOME_SOCKS_PORT must be a port number');
     const httpPort = num(env, 'CHARTER_HOME_HTTP_PORT', 9080);
