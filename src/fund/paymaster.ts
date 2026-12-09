@@ -105,7 +105,9 @@ export function grantEligible(
 ): boolean {
   const r = o.record;
   if (!r || !isCount(r.leasesFinished) || r.leasesFinished < minLeases) return false;
-  if (typeof r.lastProbeFailedAt === 'number' && now - r.lastProbeFailedAt < GRANT_PROBE_FAIL_MS) return false;
+  // Math.abs: a failure stamped far ahead of this clock (the door's clock was ahead, then corrected)
+  // is not a failure of the last 7 days, and must not keep the host out until the stamp plus 7 days.
+  if (typeof r.lastProbeFailedAt === 'number' && Math.abs(now - r.lastProbeFailedAt) < GRANT_PROBE_FAIL_MS) return false;
   return true;
 }
 

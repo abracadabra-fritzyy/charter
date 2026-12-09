@@ -950,6 +950,10 @@ test('grantEligible: 5 leases and no probe failure in 7 days', () => {
   assert.equal(grantEligible({ record: { leasesFinished: 5 } }, T0, 5), true);
   assert.equal(grantEligible({ record: { leasesFinished: 5, lastProbeFailedAt: T0 - 7 * DAY + 1 } }, T0, 5), false);
   assert.equal(grantEligible({ record: { leasesFinished: 5, lastProbeFailedAt: T0 - 7 * DAY } }, T0, 5), true);
+  // A failure stamped ahead of the fund's clock (the door's clock was ahead when it stamped it, then
+  // corrected): within the window it still counts as recent, past it it is not a failure of the last 7 days.
+  assert.equal(grantEligible({ record: { leasesFinished: 5, lastProbeFailedAt: T0 + DAY } }, T0, 5), false);
+  assert.equal(grantEligible({ record: { leasesFinished: 5, lastProbeFailedAt: T0 + 30 * DAY } }, T0, 5), true);
 });
 
 test('a host with 4 finished leases is skipped', async () => {
