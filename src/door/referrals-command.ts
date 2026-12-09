@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PAYOUTS_FILE, PayoutLog, REFERRAL_OPS_FILE } from './referral-payouts.js';
@@ -64,6 +64,33 @@ function readPayoutLog(file: string): PayoutLog {
 }
 
 /**
+ * Appends one op line, ending a torn tail first. A command cut short mid-append leaves a partial line with no
+ * newline; the door applies only whole lines and counts past one it cannot parse, so an op glued onto that tail
+ * would be skipped for good even though this command told the operator it was written. This command is the ops
+ * file's only writer, so it can end the torn line here; the door's reader cannot, since a tail it sees may
+ * still be being written.
+ */
+function appendOp(file: string, line: string): void {
+  let prefix = '';
+  try {
+    const fd = openSync(file, 'r');
+    try {
+      const size = fstatSync(fd).size;
+      if (size > 0) {
+        const last = Buffer.alloc(1);
+        readSync(fd, last, 0, 1, size - 1);
+        if (last[0] !== 0x0a) prefix = '\n';
+      }
+    } finally {
+      closeSync(fd);
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+  }
+  appendFileSync(file, prefix + line, { mode: 0o600 });
+}
+
+/**
  * `charter-door referrals ...`: lists what referrers earned, were paid and are owed, and the open payouts; the
  * writing forms append one line to the ops file, which the running door applies within a minute. It never writes
  * the store or the payout log: the running door owns both. Exit codes: 0 ok, 1 nothing there, 2 usage.
@@ -123,7 +150,7 @@ export function referralsCommand(args: string[], env: NodeJS.ProcessEnv, now: ()
   } else {
     will = `unbind home ${op!.homeId}`;
   }
-  appendFileSync(join(dataDir, REFERRAL_OPS_FILE), JSON.stringify({ ...op, at: now() }) + '\n', { mode: 0o600 });
+  appendOp(join(dataDir, REFERRAL_OPS_FILE), JSON.stringify({ ...op, at: now() }) + '\n');
   out(`written: the running door will ${will} within a minute`);
   return 0;
 }

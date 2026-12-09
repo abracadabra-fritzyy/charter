@@ -150,3 +150,14 @@ test('bad arguments exit 2 with a usage line and append nothing', () => {
   assert.equal(referralsCommand(['list'], {}, () => 1, (m) => lines.push(m)), 2);
   assert.match(lines.join('\n'), /CHARTER_DATA_DIR is required/);
 });
+
+test('a torn ops tail does not swallow the next op the command writes', () => {
+  const f = fixture();
+  // A previous command cut short mid-append: a partial line with no newline.
+  appendFileSync(join(f.dir, REFERRAL_OPS_FILE), '{"op":"release","address":"0x');
+  assert.equal(f.run('resolve', f.id, 'sent', TX), 0);
+  assert.match(f.lines.join('\n'), /within a minute/);
+  const { store, log } = f.apply();
+  assert.equal(log.get(f.id)!.state, 'sent', 'the resolve the operator was told was written is applied');
+  assert.equal(store.get(B)!.paid, 150_000n);
+});
