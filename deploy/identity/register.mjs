@@ -25,8 +25,12 @@ const abi = parseAbi([
 
 const args = process.argv.slice(2);
 const flags = new Set(args.filter((a) => a.startsWith('--')));
-const [keyFile, agentURI] = args.filter((a) => !a.startsWith('--'));
-if (!keyFile || !agentURI || !/^https:\/\//.test(agentURI)) {
+const positional = args.filter((a) => !a.startsWith('--'));
+const [keyFile, agentURI] = positional;
+// An unknown flag is refused, never ignored: a typoed --dry-run must not send the transaction.
+const unknown = [...flags].find((f) => f !== '--dry-run' && f !== '--again');
+if (unknown || positional.length !== 2 || !/^https:\/\//.test(agentURI)) {
+  if (unknown) console.error(`unknown flag ${unknown}`);
   console.error('usage: register.mjs <key file> <https agentURI> [--dry-run] [--again]');
   process.exit(2);
 }
