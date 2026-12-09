@@ -1,4 +1,4 @@
-import { appendFileSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Micro, Offer } from '../types.js';
 
@@ -299,7 +299,7 @@ export class DoorLedger {
   unblock(payer: string, at: number): void {
     if (!/^0x[0-9a-fA-F]{40}$/.test(payer)) throw new Error('unblock needs a 0x address of 40 hex digits');
     mkdirSync(dirname(this.unblocksFile), { recursive: true, mode: 0o700 });
-    appendFileSync(this.unblocksFile, `${payer.toLowerCase()} ${at}\n`, { mode: 0o600 });
+    appendLine(this.unblocksFile, `${payer.toLowerCase()} ${at}\n`);
     this.refreshUnblocks();
   }
 
@@ -478,4 +478,31 @@ function readIfThere(file: string): string | undefined {
     if ((e as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw e;
   }
+}
+
+/**
+ * Appends one line, ending a torn tail first. An unblock cut short mid-append leaves a partial line with no
+ * newline; refreshUnblocks only honours a line whose first field is the payer and whose second is digits, so an
+ * unblock glued onto that tail would never clear its payer, even though `charter-door unblock` told the operator
+ * it did. The writer ends the torn line here; the running door's reader cannot, since a tail it sees may still
+ * be being written.
+ */
+function appendLine(file: string, line: string): void {
+  let prefix = '';
+  try {
+    const fd = openSync(file, 'r');
+    try {
+      const size = fstatSync(fd).size;
+      if (size > 0) {
+        const last = Buffer.alloc(1);
+        readSync(fd, last, 0, 1, size - 1);
+        if (last[0] !== 0x0a) prefix = '\n';
+      }
+    } finally {
+      closeSync(fd);
+    }
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e;
+  }
+  appendFileSync(file, prefix + line, { mode: 0o600 });
 }

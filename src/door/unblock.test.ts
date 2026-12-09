@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readdirSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { OFFER } from '../tenant/test-host.js';
@@ -35,4 +35,18 @@ test('unblock exits 1 with a clear message when there is no ledger yet, and crea
   assert.equal(unblockCommand([ADDR], { CHARTER_DATA_DIR: dir }, () => 1, (m) => lines.push(m)), 1);
   assert.match(lines.join('\n'), /no ledger/);
   assert.deepEqual(readdirSync(dir), []);
+});
+
+test('a torn unblocks tail does not swallow the next unblock the operator writes', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'unblock-'));
+  const l = new DoorLedger(join(dir, LEDGER_FILE));
+  l.open({ leaseId: 'a'.repeat(32), offerId: 'x:y', createdAt: 1, offer: snapshotOffer(OFFER) });
+  l.loss('a'.repeat(32), 5000n, 'settle_failed', 1_000, ADDR);
+  assert.equal(l.payerHasLoss(ADDR, 2_000), true);
+  // A previous unblock cut short mid-append: a partial line with no newline.
+  appendFileSync(join(dir, `${LEDGER_FILE}.unblocks`), '0xab');
+  const lines: string[] = [];
+  assert.equal(unblockCommand([ADDR], { CHARTER_DATA_DIR: dir }, () => 3_000, (m) => lines.push(m)), 0);
+  assert.match(lines.join('\n'), /unblocked/);
+  assert.equal(l.payerHasLoss(ADDR, 4_000), false, 'the unblock the operator was told was written clears the block');
 });
