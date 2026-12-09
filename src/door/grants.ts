@@ -211,8 +211,9 @@ export interface FundPublic { address: string; balanceMicro: string; grantsLeft:
 /**
  * The fund's last report (`fund-public.json`, written by `PUT /v1/fund/public`) as the public sees it, or null
  * when there is none or it does not read. `open` is true only when the fund said so and the door took that
- * report (its own clock, `reportedAt`) within FUND_STALE_MS: a fund that stops reporting closes intake. Grants
- * left is 0 whenever the fund is not open.
+ * report (its own clock, `reportedAt`) within FUND_STALE_MS: a fund that stops reporting closes intake. A stamp
+ * further than that in the future is no fresher: the door's clock was ahead when the report landed and has since
+ * been corrected back, so the report is older than its stamp says. Grants left is 0 whenever the fund is not open.
  */
 export function readFundPublic(file: string, now: number): FundPublic | null {
   let f: unknown;
@@ -224,7 +225,7 @@ export function readFundPublic(file: string, now: number): FundPublic | null {
   if (typeof f !== 'object' || f === null || Array.isArray(f)) return null;
   const r = f as Record<string, unknown>;
   if (typeof r.address !== 'string' || typeof r.balanceMicro !== 'string') return null;
-  const fresh = typeof r.reportedAt === 'number' && Number.isFinite(r.reportedAt) && now - r.reportedAt <= FUND_STALE_MS;
+  const fresh = typeof r.reportedAt === 'number' && Number.isFinite(r.reportedAt) && Math.abs(now - r.reportedAt) <= FUND_STALE_MS;
   const open = r.open === true && fresh;
   const left = typeof r.grantsLeft === 'number' && Number.isSafeInteger(r.grantsLeft) && r.grantsLeft > 0 ? r.grantsLeft : 0;
   return { address: r.address, balanceMicro: r.balanceMicro, grantsLeft: open ? left : 0, open };

@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { BadMove, GrantStore, ownerView, publicView, validatePitch } from './grants.js';
+import { BadMove, FUND_STALE_MS, GrantStore, ownerView, publicView, readFundPublic, validatePitch } from './grants.js';
 
 const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl me@host';
 const KEY2 = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGkqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl';
@@ -219,4 +219,20 @@ test('homeIdOnGrant: true only while the fund has approved or is paying a grant 
   assert.equal(s.homeIdOnGrant(g.homeId), true);
   s.update(g.grantId, { state: 'completed' });
   assert.equal(s.homeIdOnGrant(g.homeId), false, 'over: a later lease on this home is its renter\'s own');
+});
+
+test('readFundPublic: a report stamped far in the future is not fresh, so intake closes', () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'grants-')), 'fund-public.json');
+  const now = 1_700_000_000_000;
+  const write = (reportedAt: number) =>
+    writeFileSync(file, JSON.stringify({ address: '0xabc', balanceMicro: '5000000', grantsLeft: 3, open: true, reportedAt }));
+  // The door's clock was ahead when the report landed and has since been corrected back:
+  // the stamp sits an hour in the future, and no report has come since.
+  write(now + 3_600_000);
+  assert.deepEqual(readFundPublic(file, now), { address: '0xabc', balanceMicro: '5000000', grantsLeft: 0, open: false });
+  // A stamp a little ahead (clock skew within the stale window) still counts as fresh.
+  write(now + FUND_STALE_MS - 1);
+  assert.equal(readFundPublic(file, now)?.open, true);
+  write(now - FUND_STALE_MS - 1);
+  assert.equal(readFundPublic(file, now)?.open, false);
 });
