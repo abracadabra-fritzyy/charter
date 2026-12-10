@@ -362,6 +362,14 @@ async function main(): Promise<void> {
   });
 }
 
+// No command is the door itself. Anything else must be one of the operator commands: a typo
+// (`referals list`, run with the door's env and data dir) must not start a second door, with its
+// probes, claims, reaper and sweep, beside the running one.
+if (process.argv[2] !== undefined && !['unblock', 'web', 'hosts', 'referrals', 'x402'].includes(process.argv[2])) {
+  console.error('usage: charter-door [unblock <0x address> | web block|unblock <homeId> | web list | hosts drop <hostId> | referrals [list|resolve|release|bind|unbind ...] | x402 status|claim|settle|refund]');
+  process.exit(2);
+}
+
 if (process.argv[2] === 'unblock') {
   process.exit(unblockCommand(process.argv.slice(3), process.env, Date.now, (m) => console.log(m)));
 }
