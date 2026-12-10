@@ -20,6 +20,13 @@ import { decodePaymentResponseHeader, wrapFetchWithPaymentFromConfig } from '@x4
 
 const DOOR = (process.env.CHARTER_DOOR_URL ?? 'https://charterhome.dev').replace(/\/$/, '');
 const CATALOG = 'https://facilitator.payai.network/discovery/resources';
+// Refuse anything but the two documented flags, before the door is fetched: a typoed
+// --dry-run (or --help) with BAZAAR_KEY_FILE set would otherwise pay a real tick.
+const unknown = process.argv.slice(2).find((a) => a !== '--dry-run' && a !== '--rent');
+if (unknown !== undefined) {
+  console.error(`unknown argument ${unknown}\nusage: node scripts/bazaar-tick.mjs [--dry-run] [--rent]`);
+  process.exit(2);
+}
 const dryRun = process.argv.includes('--dry-run');
 const viaRent = process.argv.includes('--rent');
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a);
