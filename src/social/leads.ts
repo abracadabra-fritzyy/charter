@@ -1,7 +1,7 @@
 import { classifyLead, compose } from './compose.js';
 import { buildFactSheet, type FactSheet } from './facts.js';
 import { alertHourly, blocked, loadFiles } from './loops.js';
-import { tell } from './publish.js';
+import { countAttempt, MAX_ATTEMPTS, tell } from './publish.js';
 import { preFilter, type LoopDeps } from './replies.js';
 import type { SocialState } from './state.js';
 import { costOf, XError, type Mention, type XClient } from './x.js';
@@ -139,6 +139,20 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
       });
     };
 
+    /**
+     * A transient model failure (a blocked or unparsable Gemini answer counts as one) keeps the cursor
+     * before the post, but only for MAX_ATTEMPTS tries in all, counted per post the way daily.ts and
+     * loops.ts count theirs: one poison post must not stall its query on every run until it ages out.
+     * Returns true while the post should be retried on a later tick; at the cap the cursor moves past it.
+     */
+    const retryTransient = (p: Mention, reason: string): boolean => {
+      const tries = countAttempt(deps.state, `lead:${p.id}`);
+      if (tries < MAX_ATTEMPTS) return true;
+      skip(p, `gave up after ${MAX_ATTEMPTS} attempts: ${reason}`);
+      advance(p.id);
+      return false;
+    };
+
     for (const p of posts) {
       const s = deps.state.get();
       if (s.leads.sentToday >= cfg.maxPerDay) return;
@@ -158,7 +172,11 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
         skip(p, failed);
         // A spent Gemini budget or a transient model failure: nothing more can be judged now, and the
         // cursor stays before this post so the next tick judges it instead of skipping it forever.
-        if (failed.endsWith('gemini cap') || failedTransient) return;
+        if (failed.endsWith('gemini cap')) return;
+        if (failedTransient) {
+          if (retryTransient(p, failed)) return;
+          continue;
+        }
         advance(p.id);
         continue;
       }
@@ -179,7 +197,10 @@ export async function leadsTick(deps: LeadsDeps): Promise<void> {
         if (composed.dropped.some((d) => d.endsWith('gemini cap'))) return;
         // A model call threw while drafting or checking: the post is unjudged in effect, so the cursor
         // stays before it instead of advancing past it.
-        if (composed.transient) return;
+        if (composed.transient) {
+          if (retryTransient(p, reasons)) return;
+          continue;
+        }
         advance(p.id);
         continue;
       }

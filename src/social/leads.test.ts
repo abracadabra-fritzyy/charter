@@ -330,3 +330,17 @@ test('leads.json: defaults, bounds, and a bad file throws', () => {
     assert.throws(() => loadConfigFiles(d), /leads\.json/);
   }
 });
+
+test('a post whose classify keeps failing transiently is given up after MAX_ATTEMPTS, so it cannot stall the query', async () => {
+  const results = { 'host my agent': { posts: [post({ id: '1' }), post({ id: '2', authorId: 'a2' })] } };
+  const t = setup({ results, model: fakeModel({ leadError: new Error('gemini blocked') }) });
+  for (let i = 0; i < 3; i++) {
+    await leadsTick(t.deps);
+    t.clock.now += 7 * HOUR;
+    t.beat();
+  }
+  // Three transient failures on post 1: the cursor moves past it and post 2 gets judged.
+  assert.equal(t.state.get().attempts['lead:1'], 3);
+  assert.equal(t.state.get().leads.cursors['host my agent'], '1');
+  assert.ok(t.state.get().log.some((r) => r.text.includes('gave up after 3 attempts')));
+});
