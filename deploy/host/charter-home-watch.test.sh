@@ -9,8 +9,8 @@
 # 127.0.0.1:22 and against a closed port.
 # Part 3 sets HOME_WATCH_PAGE with a fake charter-alert.sh: a listed home's late tick and lapse
 # alert, an unlisted home's late tick says nothing and its lapse is one plain note, once, and a
-# lapse already alerted before the list was set is not said again. Exits non-zero at the end
-# if any line was wrong.
+# lapse already alerted before the list was set is not said again. Part 4 drops a swept
+# home's sub-threshold miss count. Exits non-zero at the end if any line was wrong.
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 watch="$here/charter-home-watch.sh"
@@ -116,6 +116,28 @@ want "$out" '^quiet left-llll2222llll2222: already alerted as lapsed$' "a lapse 
 if printf '%s\n' "$a" | grep -qE 'iiii9999|llll2222|^lapsed-kkkk'; then echo "  FAIL: an unlisted home alerted"; fails=$((fails + 1)); else echo "  pass: no alert for unlisted homes"; fi
 : > "$T/alerts"; out=$(run3)
 if printf '%s\n' "$(cat "$T/alerts")" | grep -q '^left-'; then echo "  FAIL: the note was sent twice"; fails=$((fails + 1)); else echo "  pass: the note is sent once"; fi
+
+echo "== part 4: a swept home's sub-threshold misses are dropped"
+# Two misses never reach the fail threshold, so no .state file exists for the
+# cleanup to key on; the count must still go when the home leaves homes.json,
+# or a later re-open with the same keys (the same homeId) fails on its first miss.
+D=$T/data4; mkdir -p "$D" "$T/state4"
+{ echo '['; lease q1 mmmm3333mmmm3333 "$fresh"; echo ']'; } > "$D/leases.json"
+echo '[{"homeId":"mmmm3333mmmm3333"}]' > "$D/homes.json"
+echo 2 > "$T/state4/ssh-nnnn4444nnnn4444.misses"
+echo 2 > "$T/state4/onion-nnnn4444nnnn4444.misses"
+echo 1 > "$T/state4/ssh-mmmm3333mmmm3333.misses"
+CHARTER_OPS_ENV=/nonexistent CHARTER_DATA_DIR="$D" CHARTER_OPS_STATE="$T/state4" CHARTER_ALERT="$T/fakealert" HOME_ONION_RESTART=0 bash "$watch" --alert > /dev/null
+if [ ! -e "$T/state4/ssh-nnnn4444nnnn4444.misses" ] && [ ! -e "$T/state4/onion-nnnn4444nnnn4444.misses" ]; then
+  echo "  pass: a swept home's misses are dropped"
+else
+  echo "  FAIL: a swept home's misses were left behind"; fails=$((fails + 1))
+fi
+if [ -e "$T/state4/ssh-mmmm3333mmmm3333.misses" ]; then
+  echo "  pass: a kept home's misses stay"
+else
+  echo "  FAIL: a kept home's misses were dropped"; fails=$((fails + 1))
+fi
 
 echo
 if [ "$fails" = 0 ]; then echo "ok"; else echo "FAILED: $fails"; exit 1; fi

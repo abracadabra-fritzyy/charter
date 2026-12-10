@@ -203,10 +203,13 @@ while IFS=$'\t' read -r home lease state reason through paid image closed starte
 done <<< "$rows"
 
 # A home the sweep removed has nothing left to say: drop its state, with no "recovered".
+# The .misses files are named too: a sub-threshold count has no .state file, and left
+# behind it would fail a later re-open with the same keys (the same homeId) on its
+# first miss instead of its HOME_ONION_MISSES-th in a row.
 if [ "$alert" = 1 ]; then
-  for f in "$CHARTER_OPS_STATE"/home-*.state "$CHARTER_OPS_STATE"/lapsed-*.state "$CHARTER_OPS_STATE"/left-*.state "$CHARTER_OPS_STATE"/onion-*.state "$CHARTER_OPS_STATE"/ssh-*.state; do
+  for f in "$CHARTER_OPS_STATE"/home-*.state "$CHARTER_OPS_STATE"/lapsed-*.state "$CHARTER_OPS_STATE"/left-*.state "$CHARTER_OPS_STATE"/onion-*.state "$CHARTER_OPS_STATE"/ssh-*.state "$CHARTER_OPS_STATE"/onion-*.misses "$CHARTER_OPS_STATE"/ssh-*.misses; do
     [ -e "$f" ] || continue
-    key="${f##*/}"; key="${key%.state}"; id="${key#*-}"
+    key="${f##*/}"; key="${key%.state}"; key="${key%.misses}"; id="${key#*-}"
     case " $seen " in *" $id "*) ;; *) forget "$key" ;; esac
   done
 fi
