@@ -91,3 +91,12 @@ test('no copy has an em dash', () => {
   const all = [BEFORE_YOU_START, stopWords(false), stopWords(true), ...['waiting', 'approved', 'active', 'short', 'spent_for_period', 'stopping', 'refused', 'ended', 'expired'].map((s) => stateWords(s)), ...['not_waiting', 'permission_in_use', 'not_found', 'x'].map((e) => errorWords(e))];
   for (const s of all) assert.ok(!s.includes(String.fromCharCode(0x2014)) && !s.includes(String.fromCharCode(0x2013)), s);
 });
+
+test('the cancel status strings carry no em dash', () => {
+  const src = readFileSync(new URL('./allow.ts', import.meta.url), 'utf8');
+  for (const line of src.split('\n').filter((l) => l.includes('Nothing to cancel'))) {
+    assert.ok(!line.includes(String.fromCharCode(0x2014)) && !line.includes(String.fromCharCode(0x2013)), line);
+  }
+  assert.match(src, /Nothing to cancel from this page/);
+  assert.match(src, /Nothing to cancel yet/);
+});

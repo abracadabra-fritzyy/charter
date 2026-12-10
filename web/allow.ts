@@ -122,7 +122,7 @@ async function main(root: HTMLElement): Promise<void> {
       cancel?.addEventListener('click', async () => {
         const cancelStatus = root.querySelector('#cancel-status');
         if (!provider || !permission) {
-          if (cancelStatus) cancelStatus.textContent = 'Nothing to cancel from this page — the permission was signed in another visit. Use your Base Account to cancel it.';
+          if (cancelStatus) cancelStatus.textContent = 'Nothing to cancel from this page. The permission was signed in another visit. Use your Base Account to cancel it.';
           return;
         }
         try {
@@ -208,7 +208,7 @@ async function main(root: HTMLElement): Promise<void> {
   if (CANCEL_TESTED) {
     const cancel = root.querySelector('#cancel') as HTMLButtonElement | null;
     cancel?.addEventListener('click', async () => {
-      if (!provider || !permission) { status.textContent = 'Nothing to cancel yet — approve the allowance first.'; return; }
+      if (!provider || !permission) { status.textContent = 'Nothing to cancel yet. Approve the allowance first.'; return; }
       try {
         await requestRevoke({ provider, permission: permission as Parameters<typeof requestRevoke>[0]['permission'] });
         status.textContent = 'Cancel sent. Charter will see it within a few minutes.';
