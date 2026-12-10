@@ -51,6 +51,14 @@
 set -uo pipefail
 export PATH="/usr/local/bin:/usr/bin:/bin"
 here="$(cd "$(dirname "$0")" && pwd)"
+# A typoed --act in the timer would otherwise probe, print and exit 0 forever,
+# never reloading or alerting: refuse anything but no argument or --act.
+act=0
+case "$#" in
+  0) ;;
+  1) [ "$1" = "--act" ] && act=1 || { echo "usage: charter-exit-guard.sh [--act]" >&2; exit 2; } ;;
+  *) echo "usage: charter-exit-guard.sh [--act]" >&2; exit 2 ;;
+esac
 export CHARTER_OPS_ENV="${CHARTER_OPS_ENV:-$HOME/.config/charter/ops.env}"
 export CHARTER_OPS_STATE="${CHARTER_OPS_STATE:-$HOME/.local/state/charter-ops}"
 # The env file fills in what the environment did not set, so a variable given on the
@@ -73,8 +81,6 @@ ST="$CHARTER_OPS_STATE"
 mkdir -p "$ST"
 ALERT="${CHARTER_ALERT:-$here/charter-alert.sh}"
 [ -x "$ALERT" ] || ALERT=/usr/local/bin/charter-alert.sh
-act=0
-[ "${1:-}" = "--act" ] && act=1
 
 ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 note() { echo "$(ts) $*" >> "$ST/exit-guard.log"; }

@@ -98,6 +98,14 @@ answers "$H" "$H"; out=$(run); echo "$out"
 want "$out" "^blocked anon-exit: Google's error page \(403 text/html; charset=UTF-8\) through charter-anon; without --act nothing is done" "blocked, said only"
 if [ -e "$T/reloads" ] || [ -e "$T/alerts" ] || [ -n "$(ls "$T/state" 2>/dev/null)" ]; then echo "  FAIL: changed something"; fails=$((fails + 1)); else echo "  pass: nothing changed"; fi
 
+echo "== part 1: a typoed --act is a usage error, not a quiet probe-only run"
+answers "$H" "$H"; out=$(run --actt 2>&1); rc=$?; echo "$out (rc $rc)"
+want "$out" '^usage: charter-exit-guard\.sh \[--act\]$' "usage named"
+[ "$rc" = 2 ] && echo "  pass: exit 2" || { echo "  FAIL: exit $rc, not 2"; fails=$((fails + 1)); }
+if [ -e "$T/reloads" ] || [ -e "$T/alerts" ]; then echo "  FAIL: acted on a typoed flag"; fails=$((fails + 1)); else echo "  pass: did not act"; fi
+answers "$J"; out=$(run --act extra 2>&1); rc=$?; echo "$out (rc $rc)"
+[ "$rc" = 2 ] && echo "  pass: an extra argument is exit 2 too" || { echo "  FAIL: extra argument exit $rc, not 2"; fails=$((fails + 1)); }
+
 echo "== part 2: the real probe (curl) against a local stand-in for Google"
 cat > "$T/fake_google.py" <<'PY'
 import sys, http.server
