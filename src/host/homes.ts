@@ -27,6 +27,8 @@ export const HOME_FREE_FLOOR_BYTES = 3 * 1024 ** 3;
 export const HOME_PORT_BASE = 22000;
 /** The last port a home may take: a bounded range, so a public host opens a known set. */
 export const HOME_PORT_LAST = 22099;
+/** How many homes the port range holds: the most slots a host may offer. */
+export const HOME_PORT_COUNT = HOME_PORT_LAST - HOME_PORT_BASE + 1;
 
 export class HomeError extends Error {
   constructor(

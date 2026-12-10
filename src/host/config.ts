@@ -4,7 +4,7 @@ import { HOME_IMAGES } from '../jobs.js';
 import { hostIdOf, normalizeHostUrl } from '../door/hosts.js';
 import { parseXHandle } from '../door/optin-codes.js';
 import type { Micro, Offer } from '../types.js';
-import { HOME_DISK_GIB, HOME_DISK_GIB_MAX, HOME_RETENTION_MS } from './homes.js';
+import { HOME_DISK_GIB, HOME_DISK_GIB_MAX, HOME_PORT_BASE, HOME_PORT_COUNT, HOME_PORT_LAST, HOME_RETENTION_MS } from './homes.js';
 
 export interface HostConfig {
   /** CHARTER_HOST_URL, normalized: the public HTTPS address the door reaches this host at, and its identity. */
@@ -134,6 +134,12 @@ export function loadConfig(env: Record<string, string | undefined>): HostConfig 
     throw new Error('a home image (charter-home or charter-hermes) is allowed but CHARTER_MAX_HOMES is 0: set it to at least 1');
   }
   if (maxHomes > maxLeases) throw new Error('CHARTER_MAX_HOMES cannot exceed CHARTER_MAX_LEASES');
+  // Each home takes one port from the bounded range, so slots past it could never open: the offer
+  // would promise them (home.slots, home.free) and the door would send renters to a host that
+  // answers no_port. Refuse here, where the operator can fix the number.
+  if (maxHomes > HOME_PORT_COUNT) {
+    throw new Error(`CHARTER_MAX_HOMES cannot exceed ${HOME_PORT_COUNT}: homes take ports ${HOME_PORT_BASE}-${HOME_PORT_LAST}, one each`);
+  }
   const dataDir = need(env, 'CHARTER_DATA_DIR');
   let home: HostConfig['home'];
   if (maxHomes > 0) {

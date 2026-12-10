@@ -198,6 +198,16 @@ test('more home slots than lease slots is an error', () => {
   assert.throws(() => loadConfig({ ...HOME_ENV, CHARTER_MAX_LEASES: '1', CHARTER_MAX_HOMES: '2' }), /CHARTER_MAX_HOMES/);
 });
 
+test('more home slots than home ports is an error: the offer would promise slots no home can take', () => {
+  // Homes take ports 22000-22099 (homes.ts), so 100 slots is the most a host can serve.
+  const full = loadConfig({ ...HOME_ENV, CHARTER_MAX_LEASES: '100', CHARTER_MAX_HOMES: '100' });
+  assert.equal(full.offer.home?.slots, 100);
+  assert.throws(
+    () => loadConfig({ ...HOME_ENV, CHARTER_MAX_LEASES: '101', CHARTER_MAX_HOMES: '101' }),
+    /CHARTER_MAX_HOMES cannot exceed 100/,
+  );
+});
+
 test('deploy/host/env.example loads as it stands once its placeholders are filled, and names only variables the host reads', async () => {
   const { readFileSync } = await import('node:fs');
   const text = readFileSync(new URL('../../deploy/host/env.example', import.meta.url), 'utf8')
