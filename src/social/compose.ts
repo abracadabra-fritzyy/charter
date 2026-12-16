@@ -45,6 +45,9 @@ export const REPEAT_THRESHOLD = 0.5;
 function wordPairs(text: string): Set<string> {
   const words = text.toLowerCase().replace(/https?:\/\/\S+/g, ' ').replace(/[0-9][0-9.,]*/g, '#').match(/[a-z#']+/g) ?? [];
   const out = new Set<string>();
+  // A one-word text has no pair, so the word itself is its only key: without it an identical
+  // one-word candidate scores 0 against the recent post it repeats word for word.
+  if (words.length === 1) out.add(words[0]!);
   for (let i = 0; i + 1 < words.length; i++) out.add(`${words[i]} ${words[i + 1]}`);
   return out;
 }
