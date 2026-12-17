@@ -1,5 +1,10 @@
 /** At most `max` hits per key within `windowMs`. Counts the attempt it allows. */
-export function slidingLimit(now: () => number, max: number, windowMs: number): (key: string) => boolean {
+export function slidingLimit(
+  now: () => number,
+  max: number,
+  windowMs: number,
+  onScan?: () => void,
+): (key: string) => boolean {
   const hits = new Map<string, number[]>();
   let lastPurge = -Infinity;
   return (key) => {
@@ -10,6 +15,7 @@ export function slidingLimit(now: () => number, max: number, windowMs: number): 
     // change nothing: each key's own hits are filtered below before they count.
     if (hits.size > 256 && t - lastPurge >= windowMs) {
       lastPurge = t;
+      onScan?.();
       for (const [k, v] of hits) if (v[v.length - 1]! <= t - windowMs) hits.delete(k);
     }
     const recent = (hits.get(key) ?? []).filter((x) => x > t - windowMs);
