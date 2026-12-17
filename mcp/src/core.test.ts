@@ -9,6 +9,7 @@ import {
   POLL_MS,
   PayError,
   firstFitOffer,
+  isSshKeyLine,
   extend,
   grantStatus,
   lease,
@@ -557,6 +558,22 @@ test('extend refuses a lease that is over and pays nothing', async () => {
   const d = fake({ [`/v1/leases/${ID}`]: { status: 200, body: { lease: { state: 'closed', closedReason: 'missed_tick', paidIntervals: 4 }, offer: OFFER } } }, rentOk);
   await assert.rejects(extend(d, ID, 1), /the lease is over \(missed_tick\)/);
   assert.equal(d.paid.length, 0);
+});
+
+test('isSshKeyLine refuses an RSA key that is no RSA key, or respelled to a second homeId', () => {
+  // The same mpint rules as the door's src/jobs.ts, so this client names the bad line before
+  // anything is paid: e = 1 is forgeable from the public key alone, an even e or n has no
+  // private key that can sign, and a respelled mpint hashes the same key to a second homeId.
+  for (const [line, why] of [
+    ['ssh-rsa AAAAB3NzaC1yc2EAAAABAQAAAAEN', 'e = 1'],
+    ['ssh-rsa AAAAB3NzaC1yc2EAAAABBAAAAAEN', 'an even e'],
+    ['ssh-rsa AAAAB3NzaC1yc2EAAAABAwAAAAEO', 'an even n'],
+    ['ssh-rsa AAAAB3NzaC1yc2EAAAACAAMAAAABDQ==', 'a respelled mpint'],
+    ['ssh-rsa AAAAB3NzaC1yc2EAAAABAwAAAAGN', 'a negative n'],
+    ['ssh-rsa AAAAB3NzaC1yc2EAAAABfwAAAAEN', 'e not below n'],
+    ['ssh-rsa AAAAB3NzaC1yc2EAAAABAwAAAAEN', 'a modulus under 1024 bits'],
+  ] as const) assert.equal(isSshKeyLine(line), false, why);
+  assert.equal(isSshKeyLine('ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQC8yoPDCF7LDYWpIV2PQypz2RbO1JJfrmw6rbphmEcZ0CB0XT4dzM1RBfOIZ/LkcNdg+H6ZRBoJCmyMYPHuc8fKy0dPSFlcvYkco85F0NZJcaHSDAbG/X2Sf8ccb+qGRAb/8OsZqSi2qgw0OV5VK0pM3u7XIZCDoBuzJPxJGSNZHQ=='), true, 'a real 1024-bit RSA key still passes');
 });
 
 const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6GHRl6kuACvtyvt4Dact1/vOFOty0ZmRPBMUeSCR2k test@charter';

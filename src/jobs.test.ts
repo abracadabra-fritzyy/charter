@@ -136,6 +136,15 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
     ['an RSA key with an empty exponent', [rsa(Buffer.alloc(0), Buffer.alloc(128, 1))]],
     ['an RSA key with an empty modulus', [rsa(Buffer.from([1, 0, 1]), Buffer.alloc(0))]],
     ['an RSA key with a trailing field', [rsa(Buffer.from([1, 0, 1]), Buffer.alloc(128, 1), [field(Buffer.from([1]))])]],
+    // An RSA key no sshd would take, or one respelled so it hashes to a second homeId.
+    ['an RSA key with e = 1, forgeable from the public key alone', [rsa(Buffer.from([1]), Buffer.from([0x0d]))]],
+    ['an RSA key with an even e', [rsa(Buffer.from([4]), Buffer.from([0x0d]))]],
+    ['an RSA key with an even n', [rsa(Buffer.from([3]), Buffer.from([0x0e]))]],
+    ['an RSA key with a respelled mpint', [rsa(Buffer.from([0, 3]), Buffer.from([0x0d]))]],
+    ['an RSA key with a negative n', [rsa(Buffer.from([3]), Buffer.from([0x8d]))]],
+    ['an RSA key with e not below n', [rsa(Buffer.from([0x7f]), Buffer.from([0x0d]))]],
+    ['an RSA key with a zero n', [rsa(Buffer.from([3]), Buffer.from([0]))]],
+    ['an RSA key with a modulus under 1024 bits', [rsa(Buffer.from([3]), Buffer.from([0x0d]))]],
     ['an ECDSA key with no point', ['ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTY=']],
     ['an ECDSA key naming the wrong curve', [ec('ecdsa-sha2-nistp256', 'nistp384', point(65))]],
     ['an ECDSA point one byte short', [ec('ecdsa-sha2-nistp256', 'nistp256', point(64))]],
@@ -143,6 +152,8 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
     ['an ECDSA key with a trailing field', [ec('ecdsa-sha2-nistp256', 'nistp256', point(65), [field(Buffer.from([1]))])]],
     ['a p384 key with a p256-length point', [ec('ecdsa-sha2-nistp384', 'nistp384', point(65))]],
   ] as const) assert.equal(normalizeSshKeys(v as unknown), null, why);
+  const real = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQC8yoPDCF7LDYWpIV2PQypz2RbO1JJfrmw6rbphmEcZ0CB0XT4dzM1RBfOIZ/LkcNdg+H6ZRBoJCmyMYPHuc8fKy0dPSFlcvYkco85F0NZJcaHSDAbG/X2Sf8ccb+qGRAb/8OsZqSi2qgw0OV5VK0pM3u7XIZCDoBuzJPxJGSNZHQ==';
+  assert.deepEqual(normalizeSshKeys([real]), [real], 'a real 1024-bit RSA key still passes');
 });
 
 test('jobFromBody: { home: { sshKeys } } is a home job and excludes the other two', () => {

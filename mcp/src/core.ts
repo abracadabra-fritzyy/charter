@@ -578,8 +578,24 @@ const SSH_KEY = /^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A-Za-z
 /**
  * Whether `b64` is a real SSH public key blob of `type` — the same rules as the door's src/jobs.ts
  * isSshKeyBlob: canonical base64 that decodes to length-prefixed wire-format fields which exactly
- * consume the blob, the first naming the declared type, and the fields that key type requires.
+ * consume the blob, the first naming the declared type, and the fields that key type requires: an
+ * RSA key is exactly the two mpints (e, n) in canonical positive form, with e odd and at least 3,
+ * n odd and at least 1024 bits (OpenSSH's minimum modulus), and e below n (e = 1 is forgeable from the public key alone, an even e or n is no RSA
+ * key at all, and a respelled mpint would hash the same key to a second homeId).
  */
+
+/**
+ * An SSH mpint's value, or null when it is not the canonical positive spelling: empty, negative
+ * (the top bit set with no leading zero), or carrying a leading zero the next byte does not need.
+ * The respelling matters beyond sshd: the normalized line is hashed into the homeId, so one RSA
+ * key spelled two ways would otherwise be two homes.
+ */
+function mpint(b: Buffer): bigint | null {
+  if (b.length === 0 || (b[0]! & 0x80) !== 0) return null;
+  if (b.length > 1 && b[0] === 0 && (b[1]! & 0x80) === 0) return null;
+  return BigInt(`0x${b.toString('hex')}`);
+}
+
 function isSshKeyBlob(type: string, b64: string): boolean {
   const raw = Buffer.from(b64, 'base64');
   if (raw.toString('base64') !== b64) return false; // non-canonical base64
@@ -595,7 +611,12 @@ function isSshKeyBlob(type: string, b64: string): boolean {
   }
   if (fields.length < 2 || fields[0]?.toString('utf8') !== type) return false;
   if (type === 'ssh-ed25519') return fields.length === 2 && fields[1]?.length === 32;
-  if (type === 'ssh-rsa') return fields.length === 3 && (fields[1]?.length ?? 0) > 0 && (fields[2]?.length ?? 0) > 0;
+  if (type === 'ssh-rsa') {
+    if (fields.length !== 3 || fields[1] === undefined || fields[2] === undefined) return false;
+    const e = mpint(fields[1]);
+    const n = mpint(fields[2]);
+    return e !== null && n !== null && e >= 3n && e % 2n === 1n && n % 2n === 1n && n >= (1n << 1023n) && e < n;
+  }
   const ECDSA: Record<string, { curve: string; point: number }> = {
     'ecdsa-sha2-nistp256': { curve: 'nistp256', point: 65 },
     'ecdsa-sha2-nistp384': { curve: 'nistp384', point: 97 },
