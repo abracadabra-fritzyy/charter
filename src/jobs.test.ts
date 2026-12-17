@@ -124,6 +124,10 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
   const ec = (type: string, curve: string, pt: Buffer, extra: Buffer[] = []) =>
     `${type} ` + blob(str(type), str(curve), field(pt), ...extra);
   const point = (len: number, first = 0x04) => Buffer.concat([Buffer.from([first]), Buffer.alloc(len - 1, 1)]);
+  // An otherwise valid modulus, 2^1023 + 1: exactly 1024 bits and odd, in canonical mpint
+  // spelling. Each RSA refusal below mutates one field of a key built on it, so the rule it
+  // names is the only one that can refuse it.
+  const modulus = Buffer.concat([Buffer.from([0, 0x80]), Buffer.alloc(126), Buffer.from([1])]);
   for (const [why, v] of [
     ['a type string and nothing else', ['ssh-ed25519 ' + blob(str('ssh-ed25519'))]],
     ['an embedded type that differs from the declared type',
@@ -137,14 +141,16 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
     ['an RSA key with an empty modulus', [rsa(Buffer.from([1, 0, 1]), Buffer.alloc(0))]],
     ['an RSA key with a trailing field', [rsa(Buffer.from([1, 0, 1]), Buffer.alloc(128, 1), [field(Buffer.from([1]))])]],
     // An RSA key no sshd would take, or one respelled so it hashes to a second homeId.
-    ['an RSA key with e = 1, forgeable from the public key alone', [rsa(Buffer.from([1]), Buffer.from([0x0d]))]],
-    ['an RSA key with an even e', [rsa(Buffer.from([4]), Buffer.from([0x0d]))]],
-    ['an RSA key with an even n', [rsa(Buffer.from([3]), Buffer.from([0x0e]))]],
-    ['an RSA key with a respelled mpint', [rsa(Buffer.from([0, 3]), Buffer.from([0x0d]))]],
-    ['an RSA key with a negative n', [rsa(Buffer.from([3]), Buffer.from([0x8d]))]],
-    ['an RSA key with e not below n', [rsa(Buffer.from([0x7f]), Buffer.from([0x0d]))]],
+    ['an RSA key with e = 1, forgeable from the public key alone', [rsa(Buffer.from([1]), modulus)]],
+    ['an RSA key with an even e', [rsa(Buffer.from([4]), modulus)]],
+    ['an RSA key with an even n', [rsa(Buffer.from([3]), Buffer.concat([modulus.subarray(0, -1), Buffer.from([0])]))]],
+    ['an RSA key with a respelled e', [rsa(Buffer.from([0, 3]), modulus)]],
+    ['an RSA key with a respelled n', [rsa(Buffer.from([3]), Buffer.concat([Buffer.from([0]), modulus]))]],
+    ['an RSA key with a negative n', [rsa(Buffer.from([3]), modulus.subarray(1))]],
+    ['an RSA key with e not below n', [rsa(modulus, modulus)]],
     ['an RSA key with a zero n', [rsa(Buffer.from([3]), Buffer.from([0]))]],
-    ['an RSA key with a modulus under 1024 bits', [rsa(Buffer.from([3]), Buffer.from([0x0d]))]],
+    ['an RSA key with a modulus under 1024 bits',
+      [rsa(Buffer.from([3]), Buffer.concat([Buffer.from([0x40]), Buffer.alloc(126), Buffer.from([1])]))]],
     ['an ECDSA key with no point', ['ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTY=']],
     ['an ECDSA key naming the wrong curve', [ec('ecdsa-sha2-nistp256', 'nistp384', point(65))]],
     ['an ECDSA point one byte short', [ec('ecdsa-sha2-nistp256', 'nistp256', point(64))]],
@@ -154,6 +160,8 @@ test('normalizeSshKeys refuses a base64 payload that is not an SSH key', () => {
   ] as const) assert.equal(normalizeSshKeys(v as unknown), null, why);
   const real = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQC8yoPDCF7LDYWpIV2PQypz2RbO1JJfrmw6rbphmEcZ0CB0XT4dzM1RBfOIZ/LkcNdg+H6ZRBoJCmyMYPHuc8fKy0dPSFlcvYkco85F0NZJcaHSDAbG/X2Sf8ccb+qGRAb/8OsZqSi2qgw0OV5VK0pM3u7XIZCDoBuzJPxJGSNZHQ==';
   assert.deepEqual(normalizeSshKeys([real]), [real], 'a real 1024-bit RSA key still passes');
+  for (const [why, v] of [['e = 3', rsa(Buffer.from([3]), modulus)], ['e = 65537', rsa(Buffer.from([1, 0, 1]), modulus)]] as const)
+    assert.deepEqual(normalizeSshKeys([v]), [v], `an exactly-1024-bit modulus with ${why} passes`);
 });
 
 test('jobFromBody: { home: { sshKeys } } is a home job and excludes the other two', () => {
