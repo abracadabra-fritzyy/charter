@@ -1648,7 +1648,12 @@ export function doorApp(deps: DoorDeps): express.Express {
       const id = known(req, res);
       if (!id) return;
       const homeId = ledger.get(id)?.homeId;
-      if (homeId) residents.store.remove(homeId);
+      // Only the lease that made the listing unlists it: a home outlives its leases, and an
+      // earlier lease's id must not take down a later lease's listing. The answer is this
+      // lease's own listing state, idempotent whether or not it ever listed. A listing whose
+      // lease has ended is already hidden from GET /v1/residents (leaseLive filter there),
+      // and a successor lease listing the home replaces the entry, so no orphan is served.
+      if (homeId && residents.store.get(homeId)?.leaseId === id) residents.store.remove(homeId);
       res.json({ listed: false });
     });
 
