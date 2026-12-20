@@ -91,6 +91,22 @@ export class ResidentStore {
     return true;
   }
 
+  /** Remove a home's listing only when `leaseId` is the lease that made it, in one synchronous
+   *  load-compare-delete. Within this process that closes the get-then-remove window where a
+   *  relisting under a newer lease could be taken down by the older lease. Across processes it
+   *  only narrows the race: load/save are unlocked whole-file read/write (like every mutator
+   *  here), so a concurrent writer's update between this load and save can still be lost.
+   *  A persisted entry whose leaseId matches no live lease (legacy/corrupt) is deliberately
+   *  not removable through here: it is never served (the GET leaseLive filter), and it leaves
+   *  only when a successor lease relists the home or the card-grace takedown fires. */
+  removeIfLease(homeId: string, leaseId: string): boolean {
+    const map = this.load();
+    if (map.get(homeId)?.leaseId !== leaseId) return false;
+    map.delete(homeId);
+    this.save(map);
+    return true;
+  }
+
   /** One paid hour on a lease counts toward the listing only when the payer is the listed wallet. */
   countTick(leaseId: string, payer: string | undefined): void {
     if (payer === undefined) return;
