@@ -285,6 +285,15 @@ test('DELETE from another lease of the same home leaves the listing lease\'s ent
     assert.deepEqual(await r.json(), { listed: false });
     assert.equal(d.store.all().length, 1);
     assert.equal(d.store.get(HOME)!.leaseId, id);
+    // A lease with no home at all (a plain job) likewise leaves it in place.
+    const j = await d.post('/v1/rent', { offerId: `${OFFER.hostId}:${OFFER.id}`, urls: ['https://example.com/a'] });
+    assert.equal(j.status, 200);
+    const job = ((await j.json()) as { leaseId: string }).leaseId;
+    const rj = await fetch(d.base + `/v1/leases/${job}/listing`, { method: 'DELETE' });
+    assert.equal(rj.status, 200);
+    assert.deepEqual(await rj.json(), { listed: false });
+    assert.equal(d.store.all().length, 1);
+    assert.equal(d.store.get(HOME)!.leaseId, id);
     // The listing lease itself still unlists.
     assert.equal((await fetch(d.base + `/v1/leases/${id}/listing`, { method: 'DELETE' })).status, 200);
     assert.equal(d.store.all().length, 0);
