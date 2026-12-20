@@ -297,6 +297,29 @@ test('checkResidents keeps a listing through 23 hours of failed cards and remove
   assert.equal(store.get(entry(1).homeId), undefined);
 });
 
+test('checkResidents does not take down a home relisted under a newer lease while its card was being fetched', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1, { cardFailingSince: NOW - CARD_GRACE_MS }));
+  // The home is relisted under lease-2 during the (failing) card fetch for lease-1's
+  // entry: the expired grace belongs to the old listing, not the new one.
+  const fetchCard = async () => { store.put(entry(1, { leaseId: 'lease-2' })); throw new Error('down'); };
+  await pass(store, { leases: { 'lease-1': liveLease('lease-1'), 'lease-2': liveLease('lease-2') }, fetchCard }).run();
+  assert.equal(store.get(entry(1).homeId)?.leaseId, 'lease-2');
+  assert.equal(store.get(entry(1).homeId)?.cardFailingSince, undefined);
+});
+
+test('checkResidents does not take down a home relisted under a newer lease earlier in the same pass', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1));
+  store.put(entry(2));
+  // While entry 1's card is fetched, home 2 is relisted under lease-9; the pass's
+  // snapshot still holds lease-2's entry, and lease-2 has stopped.
+  const fetchCard = async (u: string) => { if (u.startsWith(entry(1).web)) store.put(entry(2, { leaseId: 'lease-9' })); return card({ payTo: WALLET }); };
+  const leases = { 'lease-1': liveLease('lease-1'), 'lease-2': { ...liveLease('lease-2'), stopped: true } as DoorLease, 'lease-9': liveLease('lease-9') };
+  await pass(store, { leases, fetchCard }).run();
+  assert.equal(store.get(entry(2).homeId)?.leaseId, 'lease-9');
+});
+
 test('a listing with no cardSeenAt whose first check fails is kept: the 24 hours start at that failure', async () => {
   const store = new ResidentStore();
   store.put(entry(1));

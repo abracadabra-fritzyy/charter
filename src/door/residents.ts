@@ -237,9 +237,12 @@ export async function checkResidents(d: {
     try {
       const now = d.now();
       const lease = d.lease(l.leaseId);
+      // Every takedown here is lease-bound like the DELETE route: the pass works from a
+      // snapshot and awaits card fetches, so by the time it acts the home may have been
+      // relisted under a newer lease, and the old lease's verdict must not remove (or
+      // stamp card state onto) the new listing.
       if (!lease || lease.stopped || (!d.skipLiveness && !leaseLive(lease, now)) || d.webOff(l.homeId) || homeWebOrigin(l.web, l.homeId) !== l.web) {
-        d.store.remove(l.homeId);
-        d.log?.(`resident ${l.homeId} unlisted: its lease or web name ended`);
+        if (d.store.removeIfLease(l.homeId, l.leaseId)) d.log?.(`resident ${l.homeId} unlisted: its lease or web name ended`);
         continue;
       }
       let ok = false;
@@ -248,6 +251,7 @@ export async function checkResidents(d: {
       } catch {
         ok = false;
       }
+      if (d.store.get(l.homeId)?.leaseId !== l.leaseId) continue;
       if (ok) {
         d.store.cardOk(l.homeId, now);
         continue;
@@ -255,8 +259,7 @@ export async function checkResidents(d: {
       d.store.cardFailed(l.homeId, now);
       const since = d.store.get(l.homeId)?.cardFailingSince;
       if (since !== undefined && now - since >= CARD_GRACE_MS) {
-        d.store.remove(l.homeId);
-        d.log?.(`resident ${l.homeId} unlisted: its card failed for 24 hours`);
+        if (d.store.removeIfLease(l.homeId, l.leaseId)) d.log?.(`resident ${l.homeId} unlisted: its card failed for 24 hours`);
       }
     } catch (e) {
       d.log?.(`resident ${l.homeId} check failed: ${e instanceof Error ? e.message : String(e)}`);
