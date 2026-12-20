@@ -147,6 +147,33 @@ test('put lower-cases the wallet and a second put of the same home replaces it',
   assert.equal(s.all().length, 0);
 });
 
+test('removeIfLease removes only the listing lease\'s entry, and leaves a relisted entry alone', () => {
+  const s = new ResidentStore();
+  const id = 'a'.repeat(16);
+  s.put(listing());
+  assert.equal(s.removeIfLease(id, 'lease-2'), false);
+  assert.equal(s.get(id)?.leaseId, 'lease-1');
+  // Relisted under a newer lease: the older lease's remove is now a no-op.
+  s.put(listing({ leaseId: 'lease-2' }));
+  assert.equal(s.removeIfLease(id, 'lease-1'), false);
+  assert.equal(s.get(id)?.leaseId, 'lease-2');
+  assert.equal(s.removeIfLease(id, 'lease-2'), true);
+  assert.equal(s.removeIfLease(id, 'lease-2'), false);
+  assert.equal(s.all().length, 0);
+});
+
+test('removeIfLease leaves an entry whose leaseId matches no live lease in place (pinned: unserved, leaves via relist or grace)', () => {
+  const s = new ResidentStore();
+  const id = 'a'.repeat(16);
+  s.put(listing({ leaseId: 'lease-gone' }));
+  assert.equal(s.removeIfLease(id, 'lease-1'), false);
+  assert.equal(s.get(id)?.leaseId, 'lease-gone');
+  // A successor relisting replaces the entry, and that lease can then unlist it.
+  s.put(listing({ leaseId: 'lease-2' }));
+  assert.equal(s.removeIfLease(id, 'lease-2'), true);
+  assert.equal(s.all().length, 0);
+});
+
 test('countTick adds an hour only when the payer is the listed wallet, in any case', () => {
   const s = new ResidentStore();
   s.put(listing());
