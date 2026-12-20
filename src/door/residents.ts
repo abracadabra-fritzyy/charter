@@ -91,6 +91,17 @@ export class ResidentStore {
     return true;
   }
 
+  /** Remove a home's listing only when `leaseId` is the lease that made it, in one load-compare-delete:
+   *  a get-then-remove pair would let a relisting under a newer lease (another process shares the file)
+   *  slip between the check and the delete and be taken down by the older lease. */
+  removeIfLease(homeId: string, leaseId: string): boolean {
+    const map = this.load();
+    if (map.get(homeId)?.leaseId !== leaseId) return false;
+    map.delete(homeId);
+    this.save(map);
+    return true;
+  }
+
   /** One paid hour on a lease counts toward the listing only when the payer is the listed wallet. */
   countTick(leaseId: string, payer: string | undefined): void {
     if (payer === undefined) return;
