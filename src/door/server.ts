@@ -1667,8 +1667,10 @@ export function doorApp(deps: DoorDeps): express.Express {
       // and a successor lease listing the home replaces the entry, so no orphan is served.
       const removed = homeId ? residents.store.removeIfLease(homeId, id) : false;
       // `removed` distinguishes "this lease unlisted its own listing" from
-      // "this lease had no listing to remove" (the home may stay listed
-      // under another lease); `listed: false` keeps its lease-scoped meaning.
+      // "this lease had no listing to remove"; `listed: false` keeps its
+      // lease-scoped meaning. `removed: false` deliberately does not say
+      // whether the home is listed under another lease or not listed at
+      // all, so clients must not read it as "the home is unlisted".
       res.json({ listed: false, removed });
     });
 

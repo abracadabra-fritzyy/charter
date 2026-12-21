@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, statSync } from 'node:fs';
+import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DoorLease } from './ledger.js';
@@ -337,7 +337,7 @@ test('checkResidents does not stamp or take down a home relisted under the same 
   const relisted = entry(1, { web: 'https://h0000000000000001.other.test', wallet: '0x' + 'cd'.repeat(20), listedAt: NOW });
   const fetchCard = async () => { store.put(relisted); throw new Error('down'); };
   await pass(store, { fetchCard }).run();
-  assert.deepEqual(store.get(entry(1).homeId), { ...relisted, wallet: relisted.wallet.toLowerCase() });
+  assert.deepEqual(store.get(entry(1).homeId), { ...relisted, wallet: relisted.wallet.toLowerCase(), generation: 2 });
 });
 
 test('checkResidents does not stamp or take down a same-lease relisting that only changed category', async () => {
@@ -348,7 +348,31 @@ test('checkResidents does not stamp or take down a same-lease relisting that onl
   const relisted = entry(1, { category: 'search' });
   const fetchCard = async () => { store.put(relisted); throw new Error('down'); };
   await pass(store, { fetchCard }).run();
-  assert.deepEqual(store.get(entry(1).homeId), relisted);
+  assert.deepEqual(store.get(entry(1).homeId), { ...relisted, generation: 2 });
+});
+
+test('checkResidents does not stamp or take down an identical same-lease relisting during the fetch', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1, { cardFailingSince: NOW - CARD_GRACE_MS }));
+  // Same lease, web, wallet, category and listedAt: only the generation
+  // stamped by put tells this relisting apart from the listing checked, and
+  // put reset its card state, so the expired grace must not take it down.
+  const fetchCard = async () => { store.put(entry(1)); throw new Error('down'); };
+  await pass(store, { fetchCard }).run();
+  assert.equal(store.get(entry(1).homeId)?.generation, 2);
+  assert.equal(store.get(entry(1).homeId)?.cardFailingSince, undefined);
+});
+
+test('a corrupt non-string wallet neither throws nor blocks takedown by its own leaseId', async () => {
+  const file = join(mkdtempSync(join(tmpdir(), 'residents-')), 'residents.json');
+  writeFileSync(file, JSON.stringify([{ ...entry(1, { leaseId: 'lease-gone' }), wallet: 123 }]));
+  const store = new ResidentStore(file);
+  // Identity comparison against a corrupt wallet is a mismatch, not a throw.
+  const corrupt = store.all()[0]!;
+  assert.equal(store.cardFailedIfLease(entry(1).homeId, 'lease-1', 100, corrupt), undefined);
+  // The liveness takedown, bound to the snapshot identity, still clears it.
+  await pass(store, { leases: {} }).run();
+  assert.equal(store.all().length, 0);
 });
 
 test('checkResidents stamps the time after the card fetch, not before it', async () => {

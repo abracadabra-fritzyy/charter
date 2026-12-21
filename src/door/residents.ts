@@ -21,10 +21,11 @@ const LIVE_SLACK_MS = 10 * 60_000;
 
 /** The identity of one listing, as checked: a relisting under the same lease with a
  *  new web, wallet or category (or a new listedAt) is a different listing from the
- *  one checked. A same-wallet relist keeps listedAt, so category is what tells a
- *  re-categorised listing apart; the remaining fields are counters and card state,
+ *  one checked. A same-wallet relist keeps listedAt and may keep web, wallet and
+ *  category too, so `put` stamps a generation that changes on every relisting and
+ *  the identity carries it; the remaining fields are counters and card state,
  *  which a check itself stamps, so they cannot be part of the identity. */
-export type ListingIdentity = Pick<ResidentListing, 'web' | 'wallet' | 'category' | 'listedAt'>;
+export type ListingIdentity = Pick<ResidentListing, 'web' | 'wallet' | 'category' | 'listedAt' | 'generation'>;
 
 export interface ResidentListing {
   homeId: string;
@@ -42,6 +43,10 @@ export interface ResidentListing {
   cardSeenAt?: number;
   /** Epoch ms of the first failed check in the current run of failures. */
   cardFailingSince?: number;
+  /** Stamped by `put`, incremented on every relisting of the home, so a relist
+   *  identical in web/wallet/category/listedAt is still a different listing.
+   *  Absent on entries persisted before generations existed. */
+  generation?: number;
 }
 
 /**
@@ -51,7 +56,9 @@ export interface ResidentListing {
 function sameListing(l: ResidentListing | undefined, leaseId: string, identity?: ListingIdentity): l is ResidentListing {
   if (!l || l.leaseId !== leaseId) return false;
   if (!identity) return true;
-  return l.web === identity.web && l.wallet.toLowerCase() === identity.wallet.toLowerCase() && l.category === identity.category && l.listedAt === identity.listedAt;
+  // String() so a legacy/corrupt entry with a non-string wallet compares
+  // (and, by its own leaseId, can still be taken down) instead of throwing.
+  return l.web === identity.web && String(l.wallet).toLowerCase() === String(identity.wallet).toLowerCase() && l.category === identity.category && l.listedAt === identity.listedAt && l.generation === identity.generation;
 }
 
 export class ResidentStore {
@@ -93,7 +100,8 @@ export class ResidentStore {
 
   put(l: ResidentListing): void {
     const map = this.load();
-    map.set(l.homeId, { ...l, wallet: l.wallet.toLowerCase() });
+    const generation = (map.get(l.homeId)?.generation ?? 0) + 1;
+    map.set(l.homeId, { ...l, wallet: l.wallet.toLowerCase(), generation });
     this.save(map);
   }
 
@@ -108,7 +116,9 @@ export class ResidentStore {
    *  load-compare-delete. Within this process that closes the get-then-remove window where a
    *  relisting under a newer lease could be taken down by the older lease. Across processes it
    *  only narrows the race: load/save are unlocked whole-file read/write (like every mutator
-   *  here), so a concurrent writer's update between this load and save can still be lost.
+   *  here), so a concurrent writer's update between this load and save can still be lost —
+   *  and because save rewrites the whole file, that includes an unrelated home's listing
+   *  or counters written by another process in the window, not just this home's entry.
    *  A persisted entry whose leaseId matches no live lease (legacy/corrupt) is never served
    *  (the GET leaseLive filter); checkResidents' liveness takedown calls this with the
    *  entry's own leaseId, which matches, so such an entry is removed on the next pass. A
