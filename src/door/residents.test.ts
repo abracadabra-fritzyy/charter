@@ -337,7 +337,9 @@ test('checkResidents does not stamp or take down a home relisted under the same 
   const relisted = entry(1, { web: 'https://h0000000000000001.other.test', wallet: '0x' + 'cd'.repeat(20), listedAt: NOW });
   const fetchCard = async () => { store.put(relisted); throw new Error('down'); };
   await pass(store, { fetchCard }).run();
-  assert.deepEqual(store.get(entry(1).homeId), { ...relisted, wallet: relisted.wallet.toLowerCase(), generation: 2 });
+  const stored = store.get(entry(1).homeId)!;
+  assert.deepEqual({ ...stored, generation: undefined }, { ...relisted, wallet: relisted.wallet.toLowerCase(), generation: undefined });
+  assert.equal(typeof stored.generation, 'string');
 });
 
 test('checkResidents does not stamp or take down a same-lease relisting that only changed category', async () => {
@@ -348,7 +350,9 @@ test('checkResidents does not stamp or take down a same-lease relisting that onl
   const relisted = entry(1, { category: 'search' });
   const fetchCard = async () => { store.put(relisted); throw new Error('down'); };
   await pass(store, { fetchCard }).run();
-  assert.deepEqual(store.get(entry(1).homeId), { ...relisted, generation: 2 });
+  const stored = store.get(entry(1).homeId)!;
+  assert.deepEqual({ ...stored, generation: undefined }, { ...relisted, generation: undefined });
+  assert.equal(typeof stored.generation, 'string');
 });
 
 test('checkResidents does not stamp or take down an identical same-lease relisting during the fetch', async () => {
@@ -357,9 +361,24 @@ test('checkResidents does not stamp or take down an identical same-lease relisti
   // Same lease, web, wallet, category and listedAt: only the generation
   // stamped by put tells this relisting apart from the listing checked, and
   // put reset its card state, so the expired grace must not take it down.
+  const checked = store.get(entry(1).homeId)!.generation;
   const fetchCard = async () => { store.put(entry(1)); throw new Error('down'); };
   await pass(store, { fetchCard }).run();
-  assert.equal(store.get(entry(1).homeId)?.generation, 2);
+  assert.notEqual(store.get(entry(1).homeId)?.generation, checked);
+  assert.equal(store.get(entry(1).homeId)?.cardFailingSince, undefined);
+});
+
+test('checkResidents does not stamp or take down a listing removed and identically relisted during the fetch', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1, { cardFailingSince: NOW - CARD_GRACE_MS }));
+  // The checked listing is removed during the failing fetch and the same lease
+  // relists identically: the fresh token still tells the new listing apart, so
+  // the old listing's expired grace cannot take it down (no ABA restamp).
+  const checked = store.get(entry(1).homeId)!.generation;
+  const fetchCard = async () => { store.remove(entry(1).homeId); store.put(entry(1)); throw new Error('down'); };
+  await pass(store, { fetchCard }).run();
+  assert.ok(store.get(entry(1).homeId));
+  assert.notEqual(store.get(entry(1).homeId)?.generation, checked);
   assert.equal(store.get(entry(1).homeId)?.cardFailingSince, undefined);
 });
 

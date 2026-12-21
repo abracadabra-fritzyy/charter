@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DoorLease } from './ledger.js';
@@ -22,8 +23,8 @@ const LIVE_SLACK_MS = 10 * 60_000;
 /** The identity of one listing, as checked: a relisting under the same lease with a
  *  new web, wallet or category (or a new listedAt) is a different listing from the
  *  one checked. A same-wallet relist keeps listedAt and may keep web, wallet and
- *  category too, so `put` stamps a generation that changes on every relisting and
- *  the identity carries it; the remaining fields are counters and card state,
+ *  category too, so `put` stamps a fresh random generation token on every
+ *  relisting and the identity carries it; the remaining fields are counters and card state,
  *  which a check itself stamps, so they cannot be part of the identity. */
 export type ListingIdentity = Pick<ResidentListing, 'web' | 'wallet' | 'category' | 'listedAt' | 'generation'>;
 
@@ -43,10 +44,14 @@ export interface ResidentListing {
   cardSeenAt?: number;
   /** Epoch ms of the first failed check in the current run of failures. */
   cardFailingSince?: number;
-  /** Stamped by `put`, incremented on every relisting of the home, so a relist
-   *  identical in web/wallet/category/listedAt is still a different listing.
-   *  Absent on entries persisted before generations existed. */
-  generation?: number;
+  /** Stamped by `put` with a fresh random token on every relisting of the home,
+   *  so a relist identical in web/wallet/category/listedAt is still a different
+   *  listing — including after the checked listing was removed in between (a
+   *  counter derived from the stored entry would restamp the same value then),
+   *  and across processes. Absent (or a legacy counter) on entries persisted
+   *  before tokens existed; identity comparison is exact, so a legacy snapshot
+   *  still matches only itself. */
+  generation?: string;
 }
 
 /**
@@ -100,11 +105,14 @@ export class ResidentStore {
 
   put(l: ResidentListing): void {
     const map = this.load();
-    const generation = (map.get(l.homeId)?.generation ?? 0) + 1;
-    map.set(l.homeId, { ...l, wallet: l.wallet.toLowerCase(), generation });
+    map.set(l.homeId, { ...l, wallet: l.wallet.toLowerCase(), generation: randomUUID() });
     this.save(map);
   }
 
+  /** Operator override (the CLI path in this file): removes whatever listing the
+   *  home has, whichever lease made it. The lease-bound invariant applies to the
+   *  DELETE route and checkResidents via removeIfLease, not to this deliberate
+   *  operator removal. */
   remove(homeId: string): boolean {
     const map = this.load();
     if (!map.delete(homeId)) return false;
