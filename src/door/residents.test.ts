@@ -327,6 +327,17 @@ test('checkResidents does not take down a home relisted under a newer lease whil
   assert.equal(store.get(entry(1).homeId)?.cardFailingSince, undefined);
 });
 
+test('checkResidents does not stamp or take down a home relisted under the same lease while its card was being fetched', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1, { cardFailingSince: NOW - CARD_GRACE_MS }));
+  // Same lease, new listing (different web and wallet) during the failing fetch:
+  // the expired grace and the verdict belong to the old listing, not the new one.
+  const relisted = entry(1, { web: 'https://h0000000000000001.other.test', wallet: '0x' + 'cd'.repeat(20), listedAt: NOW });
+  const fetchCard = async () => { store.put(relisted); throw new Error('down'); };
+  await pass(store, { fetchCard }).run();
+  assert.deepEqual(store.get(entry(1).homeId), { ...relisted, wallet: relisted.wallet.toLowerCase() });
+});
+
 test('checkResidents does not take down a home relisted under a newer lease earlier in the same pass', async () => {
   const store = new ResidentStore();
   store.put(entry(1));
