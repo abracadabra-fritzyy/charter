@@ -91,6 +91,23 @@ export class ResidentStore {
     return true;
   }
 
+  /** Remove a home's listing only when `leaseId` is the lease that made it, in one synchronous
+   *  load-compare-delete. Within this process that closes the get-then-remove window where a
+   *  relisting under a newer lease could be taken down by the older lease. Across processes it
+   *  only narrows the race: load/save are unlocked whole-file read/write (like every mutator
+   *  here), so a concurrent writer's update between this load and save can still be lost.
+   *  A persisted entry whose leaseId matches no live lease (legacy/corrupt) is never served
+   *  (the GET leaseLive filter); checkResidents' liveness takedown calls this with the
+   *  entry's own leaseId, which matches, so such an entry is removed on the next pass. A
+   *  DELETE from any other lease still cannot remove it. */
+  removeIfLease(homeId: string, leaseId: string): boolean {
+    const map = this.load();
+    if (map.get(homeId)?.leaseId !== leaseId) return false;
+    map.delete(homeId);
+    this.save(map);
+    return true;
+  }
+
   /** One paid hour on a lease counts toward the listing only when the payer is the listed wallet. */
   countTick(leaseId: string, payer: string | undefined): void {
     if (payer === undefined) return;
@@ -116,6 +133,33 @@ export class ResidentStore {
     if (!l || l.cardFailingSince !== undefined) return;
     l.cardFailingSince = at;
     this.save(map);
+  }
+
+  /** Stamp a good card only on the listing `leaseId` made, in one synchronous
+   *  load-compare-write, so a relisting under a newer lease between the card
+   *  fetch and the stamp never inherits the old lease's verdict. */
+  cardOkIfLease(homeId: string, leaseId: string, at: number): boolean {
+    const map = this.load();
+    const l = map.get(homeId);
+    if (!l || l.leaseId !== leaseId) return false;
+    l.cardSeenAt = at;
+    delete l.cardFailingSince;
+    this.save(map);
+    return true;
+  }
+
+  /** Stamp a failed card only on the listing `leaseId` made, in one synchronous
+   *  load-compare-write. Returns the run-of-failures start for that listing, or
+   *  undefined when the entry is gone or now belongs to another lease. */
+  cardFailedIfLease(homeId: string, leaseId: string, at: number): number | undefined {
+    const map = this.load();
+    const l = map.get(homeId);
+    if (!l || l.leaseId !== leaseId) return undefined;
+    if (l.cardFailingSince === undefined) {
+      l.cardFailingSince = at;
+      this.save(map);
+    }
+    return l.cardFailingSince;
   }
 }
 
@@ -221,9 +265,12 @@ export async function checkResidents(d: {
     try {
       const now = d.now();
       const lease = d.lease(l.leaseId);
+      // Every takedown here is lease-bound like the DELETE route: the pass works from a
+      // snapshot and awaits card fetches, so by the time it acts the home may have been
+      // relisted under a newer lease, and the old lease's verdict must not remove (or
+      // stamp card state onto) the new listing.
       if (!lease || lease.stopped || (!d.skipLiveness && !leaseLive(lease, now)) || d.webOff(l.homeId) || homeWebOrigin(l.web, l.homeId) !== l.web) {
-        d.store.remove(l.homeId);
-        d.log?.(`resident ${l.homeId} unlisted: its lease or web name ended`);
+        if (d.store.removeIfLease(l.homeId, l.leaseId)) d.log?.(`resident ${l.homeId} unlisted: its lease or web name ended`);
         continue;
       }
       let ok = false;
@@ -233,14 +280,12 @@ export async function checkResidents(d: {
         ok = false;
       }
       if (ok) {
-        d.store.cardOk(l.homeId, now);
+        d.store.cardOkIfLease(l.homeId, l.leaseId, now);
         continue;
       }
-      d.store.cardFailed(l.homeId, now);
-      const since = d.store.get(l.homeId)?.cardFailingSince;
+      const since = d.store.cardFailedIfLease(l.homeId, l.leaseId, now);
       if (since !== undefined && now - since >= CARD_GRACE_MS) {
-        d.store.remove(l.homeId);
-        d.log?.(`resident ${l.homeId} unlisted: its card failed for 24 hours`);
+        if (d.store.removeIfLease(l.homeId, l.leaseId)) d.log?.(`resident ${l.homeId} unlisted: its card failed for 24 hours`);
       }
     } catch (e) {
       d.log?.(`resident ${l.homeId} check failed: ${e instanceof Error ? e.message : String(e)}`);
