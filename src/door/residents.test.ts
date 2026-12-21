@@ -568,26 +568,40 @@ test('the file store breaks a stale lockfile and leaves no lock behind', () => {
   assert.equal(existsSync(lock), false);
 });
 
-test('a fresh lockfile is another holder\'s: the waiter times out and leaves its owner token untouched', { timeout: 15_000 }, () => {
+test('a fresh lockfile is another holder\'s: past the short deadline the waiter degrades to unlocked and leaves its owner token untouched', () => {
   const dir = mkdtempSync(join(tmpdir(), 'reslock-'));
   const file = join(dir, RESIDENTS_FILE);
   const lock = file + '.lock';
   writeFileSync(lock, 'live-holder-token');
   const store = new ResidentStore(file);
-  assert.throws(() => store.put(entry(1)), /residents store lock timeout/);
+  const started = Date.now();
+  // Degraded, not failed: the listing is stored (the pre-lock behaviour)
+  // instead of the caller stalling for seconds or taking an error.
+  store.put(entry(1));
+  assert.ok(Date.now() - started < 5_000, 'wait stays bounded by the short deadline');
+  assert.equal(store.get(entry(1).homeId)?.leaseId, 'lease-1');
   assert.equal(readFileSync(lock, 'utf8'), 'live-holder-token');
 });
 
-test('a lockfile that cannot be stat-broken still hits the wait deadline instead of spinning', { timeout: 15_000 }, () => {
+test('a lockfile that cannot be stat-broken still hits the wait deadline instead of spinning', () => {
   const dir = mkdtempSync(join(tmpdir(), 'reslock-'));
   const file = join(dir, RESIDENTS_FILE);
   const lock = file + '.lock';
   // A directory at the lock path: open 'wx' reports EEXIST, the stale check
   // sees an old mtime, and unlinking it fails — the error path must still
-  // honour the deadline rather than retrying forever.
+  // honour the deadline (and then degrade) rather than retrying forever.
   mkdirSync(lock);
   const old = new Date(Date.now() - 60_000);
   utimesSync(lock, old, old);
   const store = new ResidentStore(file);
-  assert.throws(() => store.put(entry(1)), /residents store lock timeout/);
+  const started = Date.now();
+  store.put(entry(1));
+  assert.ok(Date.now() - started < 5_000, 'wait stays bounded by the short deadline');
+  assert.equal(store.get(entry(1).homeId)?.leaseId, 'lease-1');
+});
+
+test('put refuses a non-string wallet instead of persisting it coerced', () => {
+  const store = new ResidentStore();
+  assert.throws(() => store.put({ ...entry(1), wallet: 123 } as unknown as ResidentListing), /wallet must be a string/);
+  assert.equal(store.get(entry(1).homeId), undefined);
 });

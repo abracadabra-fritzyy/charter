@@ -98,27 +98,37 @@ export class ResidentStore {
    *  token still matches the one it means to remove — its own on release, or
    *  the stale holder's when breaking a lock older than the stale bound — so a
    *  successor's fresh lock is never deleted by a waiter that saw the previous
-   *  lock go stale, nor by a holder whose lock was broken as stale. Waiting is
-   *  bounded by the deadline on every path, including stat/read errors.
-   *  Memory-only stores skip it. */
+   *  lock go stale, nor by a holder whose lock was broken as stale. The lock is
+   *  best-effort serialisation for the normal case (a holder's load-modify-save
+   *  of this small file takes milliseconds): waiting is synchronous, so it is
+   *  bounded to a short deadline on every path, including stat/read errors,
+   *  and past that deadline the mutator degrades to running unlocked — the
+   *  behaviour before this lock existed — instead of stalling the door's event
+   *  loop for seconds or failing a request path (the DELETE route's idempotent
+   *  answer, a paid countTick) on contention. Memory-only stores skip it. */
   private withLock<T>(fn: () => T): T {
     if (!this.file) return fn();
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     const lock = `${this.file}.lock`;
     const token = randomUUID();
-    const deadline = Date.now() + 5_000;
+    const deadline = Date.now() + 500;
     for (;;) {
       try {
         const fd = openSync(lock, 'wx', 0o600);
-        let wroteToken = false;
         try {
           writeFileSync(fd, token);
-          wroteToken = true;
           return fn();
         } finally {
           closeSync(fd);
           try {
-            if (!wroteToken || readFileSync(lock, 'utf8') === token) unlinkSync(lock);
+            // Unlink only a lock that is still ours: our full token, or a
+            // non-empty prefix of it left by a token write that threw midway.
+            // An empty lock is ambiguous (ours before the write landed, or a
+            // successor's in the same instant after a stale break) and a
+            // different token is a successor's — leave both; the stale bound
+            // cleans an orphaned empty lock up.
+            const cur = readFileSync(lock, 'utf8');
+            if (cur === token || (cur.length > 0 && token.startsWith(cur))) unlinkSync(lock);
           } catch { /* already broken as stale, or a successor's lock now */ }
         }
       } catch (e) {
@@ -139,7 +149,9 @@ export class ResidentStore {
           }
         } catch { /* fall through to the deadline check below */ }
         if (brokeStale) continue;
-        if (Date.now() >= deadline) throw new Error('residents store lock timeout');
+        // Contended past the short deadline: degrade to unlocked (the pre-lock
+        // behaviour) rather than stall or fail the caller.
+        if (Date.now() >= deadline) return fn();
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
       }
     }
@@ -158,13 +170,17 @@ export class ResidentStore {
   }
 
   put(l: ResidentListing): void {
+    // A new listing's wallet must be a string; fail loudly instead of
+    // persisting a coerced corrupt value. (A legacy persisted entry's wallet
+    // is still compared defensively in sameListing/put's sameCard check.)
+    if (typeof l.wallet !== 'string') throw new TypeError('resident listing wallet must be a string');
     this.withLock(() => {
       const map = this.load();
       const prev = map.get(l.homeId);
-      const sameCard = prev !== undefined && prev.web === l.web && String(prev.wallet).toLowerCase() === String(l.wallet).toLowerCase();
+      const sameCard = prev !== undefined && prev.web === l.web && String(prev.wallet).toLowerCase() === l.wallet.toLowerCase();
       map.set(l.homeId, {
         ...l,
-        wallet: String(l.wallet).toLowerCase(),
+        wallet: l.wallet.toLowerCase(),
         generation: randomUUID(),
         ...(sameCard && l.cardFailingSince === undefined && prev.cardFailingSince !== undefined ? { cardFailingSince: prev.cardFailingSince } : {}),
         ...(sameCard && l.cardSeenAt === undefined && prev.cardSeenAt !== undefined ? { cardSeenAt: prev.cardSeenAt } : {}),
