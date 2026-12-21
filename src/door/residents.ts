@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DoorLease } from './ledger.js';
 import { safeFetch } from './safe-fetch.js';
@@ -94,11 +94,14 @@ export class ResidentStore {
   /** Serialises load-modify-save across processes sharing the file: an exclusive
    *  lockfile (open 'wx') held for the whole mutator, so a concurrent writer's
    *  update cannot be lost between this load and save. The holder writes a
-   *  random owner token into the lockfile and only ever unlinks a lock whose
-   *  token still matches the one it means to remove — its own on release, or
-   *  the stale holder's when breaking a lock older than the stale bound — so a
-   *  successor's fresh lock is never deleted by a waiter that saw the previous
-   *  lock go stale, nor by a holder whose lock was broken as stale. The lock is
+   *  random owner token into the lockfile. Release unlinks only a lock whose
+   *  token is exactly its own. Breaking a lock older than the stale bound
+   *  first renames it aside (one atomic move, so only one breaker wins) and
+   *  verifies token and mtime on the renamed file before deleting it; if it
+   *  turns out to be a successor's fresh lock taken between the stat and the
+   *  rename, it is linked back into place instead of deleted (the link can
+   *  still lose to a third lock created in that instant — a residual window
+   *  no unlink-based scheme closes). The lock is
    *  best-effort serialisation for the normal case (a holder's load-modify-save
    *  of this small file takes milliseconds): waiting is synchronous, so it is
    *  bounded to a short deadline on every path, including stat/read errors,
@@ -121,14 +124,12 @@ export class ResidentStore {
         } finally {
           closeSync(fd);
           try {
-            // Unlink only a lock that is still ours: our full token, or a
-            // non-empty prefix of it left by a token write that threw midway.
-            // An empty lock is ambiguous (ours before the write landed, or a
-            // successor's in the same instant after a stale break) and a
-            // different token is a successor's — leave both; the stale bound
-            // cleans an orphaned empty lock up.
-            const cur = readFileSync(lock, 'utf8');
-            if (cur === token || (cur.length > 0 && token.startsWith(cur))) unlinkSync(lock);
+            // Unlink only a lock that is still exactly ours. Anything else —
+            // empty, a prefix left by a token write that threw midway, or a
+            // successor's token — is left alone; the stale bound cleans an
+            // orphaned partial lock up, and a successor's lock is never ours
+            // to delete.
+            if (readFileSync(lock, 'utf8') === token) unlinkSync(lock);
           } catch { /* already broken as stale, or a successor's lock now */ }
         }
       } catch (e) {
@@ -138,13 +139,18 @@ export class ResidentStore {
           const seen = statSync(lock);
           if (Date.now() - seen.mtimeMs > 10_000) {
             const staleToken = readFileSync(lock, 'utf8');
-            // Re-verify immediately before unlinking: if the stale holder
-            // released and a successor took the lock since the stat above,
-            // the token (or the mtime) no longer matches and the fresh lock
-            // must be left alone.
-            if (statSync(lock).mtimeMs === seen.mtimeMs && readFileSync(lock, 'utf8') === staleToken) {
-              unlinkSync(lock);
+            // Move the lock aside atomically, then verify what was actually
+            // moved: if the stale holder released and a successor took the
+            // lock since the stat above, the renamed file carries the
+            // successor's token/mtime and is linked back, not deleted.
+            const aside = `${lock}.stale-${token}`;
+            renameSync(lock, aside);
+            if (statSync(aside).mtimeMs === seen.mtimeMs && readFileSync(aside, 'utf8') === staleToken) {
+              unlinkSync(aside);
               brokeStale = true;
+            } else {
+              try { linkSync(aside, lock); } catch { /* a third lock won the instant */ }
+              unlinkSync(aside);
             }
           }
         } catch { /* fall through to the deadline check below */ }
@@ -171,13 +177,18 @@ export class ResidentStore {
 
   put(l: ResidentListing): void {
     // A new listing's wallet must be a string; fail loudly instead of
-    // persisting a coerced corrupt value. (A legacy persisted entry's wallet
-    // is still compared defensively in sameListing/put's sameCard check.)
+    // persisting a coerced corrupt value. The listing route validates the
+    // wallet as a string address before calling put, so this cannot turn a
+    // request into a 500. (A legacy persisted entry's wallet is still
+    // compared defensively in sameListing/put's sameCard check.)
     if (typeof l.wallet !== 'string') throw new TypeError('resident listing wallet must be a string');
     this.withLock(() => {
       const map = this.load();
       const prev = map.get(l.homeId);
-      const sameCard = prev !== undefined && prev.web === l.web && String(prev.wallet).toLowerCase() === l.wallet.toLowerCase();
+      // Card state carries over only within the same lease and category:
+      // a relist under a different lease (or category) is a new listing and
+      // must not inherit the previous listing's failure clock.
+      const sameCard = prev !== undefined && prev.leaseId === l.leaseId && prev.category === l.category && prev.web === l.web && String(prev.wallet).toLowerCase() === l.wallet.toLowerCase();
       map.set(l.homeId, {
         ...l,
         wallet: l.wallet.toLowerCase(),
@@ -203,8 +214,11 @@ export class ResidentStore {
   }
 
   /** Remove a home's listing only when `leaseId` is the lease that made it, in one synchronous
-   *  load-compare-delete under the store lockfile, so the compare and the save are
-   *  atomic against other processes sharing the file too: a relisting under a newer
+   *  load-compare-delete under the store lockfile. Cross-process atomicity is
+   *  best-effort, not absolute: the lockfile serialises the normal case, but
+   *  past its short deadline a mutator degrades to running unlocked (see
+   *  withLock), so a contended or orphaned lock can still race. Within that
+   *  bound, a relisting under a newer
    *  lease cannot be taken down by the older lease, and no concurrent writer's
    *  update (this home's or an unrelated home's) is lost between load and save.
    *  A persisted entry whose leaseId matches no live lease (legacy/corrupt) is never served
@@ -259,7 +273,10 @@ export class ResidentStore {
       const map = this.load();
       const l = map.get(homeId);
       if (!sameListing(l, leaseId, identity)) return undefined;
-      if (l.cardFailingSince === undefined || l.cardFailingSince > at) {
+      // A stored start ahead of `at` (clock skew) is kept as-is rather than
+      // silently rewritten to `at`: the grace is measured from the stored
+      // start, so a skewed start delays takedown instead of masking skew.
+      if (l.cardFailingSince === undefined) {
         l.cardFailingSince = at;
         this.save(map);
       }

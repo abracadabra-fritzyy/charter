@@ -326,7 +326,8 @@ test('checkResidents does not take down a home relisted under a newer lease whil
   const fetchCard = async () => { store.put(entry(1, { leaseId: 'lease-2' })); throw new Error('down'); };
   await pass(store, { leases: { 'lease-1': liveLease('lease-1'), 'lease-2': liveLease('lease-2') }, fetchCard }).run();
   assert.equal(store.get(entry(1).homeId)?.leaseId, 'lease-2');
-  assert.equal(store.get(entry(1).homeId)?.cardFailingSince, NOW - CARD_GRACE_MS);
+  // The new lease's listing does not inherit the old listing's failure clock.
+  assert.equal(store.get(entry(1).homeId)?.cardFailingSince, undefined);
 });
 
 test('checkResidents does not stamp or take down a home relisted under the same lease while its card was being fetched', async () => {
@@ -351,7 +352,8 @@ test('checkResidents does not stamp or take down a same-lease relisting that onl
   const fetchCard = async () => { store.put(relisted); throw new Error('down'); };
   await pass(store, { fetchCard }).run();
   const stored = store.get(entry(1).homeId)!;
-  assert.deepEqual({ ...stored, generation: undefined }, { ...relisted, cardFailingSince: NOW - CARD_GRACE_MS, generation: undefined });
+  // A category change is a new listing: no inherited failure clock either.
+  assert.deepEqual({ ...stored, generation: undefined }, { ...relisted, generation: undefined });
   assert.equal(typeof stored.generation, 'string');
 });
 
@@ -530,11 +532,24 @@ test('a relist to a new web or wallet starts a fresh card failure clock', () => 
   assert.equal(store.get(entry(1).homeId)!.cardFailingSince, undefined);
 });
 
-test('cardFailedIfLease clamps a failure start that is ahead of the verdict time', () => {
+test('cardFailedIfLease keeps a failure start that is ahead of the verdict time', () => {
   const store = new ResidentStore();
   store.put(entry(1, { cardFailingSince: NOW + HOUR }));
-  assert.equal(store.cardFailedIfLease(entry(1).homeId, 'lease-1', NOW), NOW);
-  assert.equal(store.get(entry(1).homeId)!.cardFailingSince, NOW);
+  // Clock skew is not masked by rewriting the start to the verdict time.
+  assert.equal(store.cardFailedIfLease(entry(1).homeId, 'lease-1', NOW), NOW + HOUR);
+  assert.equal(store.get(entry(1).homeId)!.cardFailingSince, NOW + HOUR);
+});
+
+test('a relist under a different lease or category starts a fresh card failure clock', () => {
+  const store = new ResidentStore();
+  store.put(entry(1, { cardFailingSince: NOW, cardSeenAt: NOW }));
+  store.put(entry(1, { leaseId: 'lease-2' }));
+  assert.equal(store.get(entry(1).homeId)!.cardFailingSince, undefined);
+  assert.equal(store.get(entry(1).homeId)!.cardSeenAt, undefined);
+  store.put(entry(1, { leaseId: 'lease-2', cardFailingSince: NOW, cardSeenAt: NOW }));
+  store.put(entry(1, { leaseId: 'lease-2', category: 'search' }));
+  assert.equal(store.get(entry(1).homeId)!.cardFailingSince, undefined);
+  assert.equal(store.get(entry(1).homeId)!.cardSeenAt, undefined);
 });
 
 test('a lease that stops during the card fetch is taken down at verdict time, not stamped', async () => {
