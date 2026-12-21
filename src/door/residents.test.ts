@@ -147,30 +147,78 @@ test('put lower-cases the wallet and a second put of the same home replaces it',
   assert.equal(s.all().length, 0);
 });
 
-test('countTick adds an hour only when the payer is the listed wallet, in any case', () => {
+test('removeIfLease removes only the listing lease\'s entry, and leaves a relisted entry alone', () => {
+  const s = new ResidentStore();
+  const id = 'a'.repeat(16);
+  s.put(listing());
+  assert.equal(s.removeIfLease(id, 'lease-2'), false);
+  assert.equal(s.get(id)?.leaseId, 'lease-1');
+  // Relisted under a newer lease: the older lease's remove is now a no-op.
+  s.put(listing({ leaseId: 'lease-2' }));
+  assert.equal(s.removeIfLease(id, 'lease-1'), false);
+  assert.equal(s.get(id)?.leaseId, 'lease-2');
+  assert.equal(s.removeIfLease(id, 'lease-2'), true);
+  assert.equal(s.removeIfLease(id, 'lease-2'), false);
+  assert.equal(s.all().length, 0);
+});
+
+test('removeIfLease: a stale-leaseId entry stays for other leases, and checkResidents removes it by its own leaseId', async () => {
+  const s = new ResidentStore();
+  const id = 'a'.repeat(16);
+  s.put(listing({ leaseId: 'lease-gone' }));
+  assert.equal(s.removeIfLease(id, 'lease-1'), false);
+  assert.equal(s.get(id)?.leaseId, 'lease-gone');
+  // The liveness takedown in checkResidents calls removeIfLease with the
+  // entry's own leaseId, which matches even though that lease is gone.
+  assert.equal(s.removeIfLease(id, 'lease-gone'), true);
+  assert.equal(s.all().length, 0);
+});
+
+test('cardOkIfLease and cardFailedIfLease stamp only the listing lease\'s entry', () => {
+  const s = new ResidentStore();
+  const id = 'a'.repeat(16);
+  s.put(listing({ leaseId: 'lease-2' }));
+  // The old lease's verdict must not stamp the relisted entry.
+  assert.equal(s.cardFailedIfLease(id, 'lease-1', 100), undefined);
+  assert.equal(s.get(id)?.cardFailingSince, undefined);
+  assert.equal(s.cardOkIfLease(id, 'lease-1', 100), false);
+  assert.equal(s.get(id)?.cardSeenAt, undefined);
+  // The listing lease's own verdict stamps, and keeps the first failure time.
+  assert.equal(s.cardFailedIfLease(id, 'lease-2', 100), 100);
+  assert.equal(s.cardFailedIfLease(id, 'lease-2', 200), 100);
+  assert.equal(s.cardOkIfLease(id, 'lease-2', 300), true);
+  assert.equal(s.get(id)?.cardFailingSince, undefined);
+  assert.equal(s.get(id)?.cardSeenAt, 300);
+  assert.equal(s.cardFailedIfLease('unknown', 'lease-2', 1), undefined);
+  assert.equal(s.cardOkIfLease('unknown', 'lease-2', 1), false);
+});
+
+test('countTick adds an hour only when the payer is the listed wallet on that lease, in any case', () => {
   const s = new ResidentStore();
   s.put(listing());
   s.countTick('lease-1', '0xother');
   s.countTick('lease-1', undefined);
   s.countTick('nope', PAY);
+  // A tick on another lease never credits this listing, even from its wallet.
+  s.countTick('lease-2', PAY);
   assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 0);
   s.countTick('lease-1', PAY);
   s.countTick('lease-1', PAY.toUpperCase().replace('0X', '0x'));
   assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 2);
 });
 
-test('cardFailed keeps the first failure time, and cardOk clears it', () => {
+test('cardFailedIfLease keeps the first failure time, and cardOkIfLease clears it', () => {
   const s = new ResidentStore();
   const id = 'a'.repeat(16);
   s.put(listing());
-  s.cardFailed(id, 100);
-  s.cardFailed(id, 200);
+  s.cardFailedIfLease(id, 'lease-1', 100);
+  s.cardFailedIfLease(id, 'lease-1', 200);
   assert.equal(s.get(id)?.cardFailingSince, 100);
-  s.cardOk(id, 300);
+  s.cardOkIfLease(id, 'lease-1', 300);
   assert.equal(s.get(id)?.cardFailingSince, undefined);
   assert.equal(s.get(id)?.cardSeenAt, 300);
-  s.cardFailed('unknown', 1);
-  s.cardOk('unknown', 1);
+  assert.equal(s.cardFailedIfLease('unknown', 'lease-1', 1), undefined);
+  assert.equal(s.cardOkIfLease('unknown', 'lease-1', 1), false);
   assert.equal(s.all().length, 1);
 });
 
@@ -179,7 +227,7 @@ test('a store with a file gives back its listings and counters to a second insta
   const a = new ResidentStore(file);
   a.put(listing());
   a.countTick('lease-1', PAY);
-  a.cardFailed('a'.repeat(16), 9);
+  a.cardFailedIfLease('a'.repeat(16), 'lease-1', 9);
   const b = new ResidentStore(file);
   assert.equal(b.get('a'.repeat(16))?.selfPaidHours, 1);
   assert.equal(b.byLease('lease-1')?.cardFailingSince, 9);
@@ -268,6 +316,60 @@ test('checkResidents keeps a listing through 23 hours of failed cards and remove
   assert.ok(store.get(entry(1).homeId));
   await pass(store, { now: NOW + CARD_GRACE_MS, leases, fetchCard: bad }).run();
   assert.equal(store.get(entry(1).homeId), undefined);
+});
+
+test('checkResidents does not take down a home relisted under a newer lease while its card was being fetched', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1, { cardFailingSince: NOW - CARD_GRACE_MS }));
+  // The home is relisted under lease-2 during the (failing) card fetch for lease-1's
+  // entry: the expired grace belongs to the old listing, not the new one.
+  const fetchCard = async () => { store.put(entry(1, { leaseId: 'lease-2' })); throw new Error('down'); };
+  await pass(store, { leases: { 'lease-1': liveLease('lease-1'), 'lease-2': liveLease('lease-2') }, fetchCard }).run();
+  assert.equal(store.get(entry(1).homeId)?.leaseId, 'lease-2');
+  assert.equal(store.get(entry(1).homeId)?.cardFailingSince, undefined);
+});
+
+test('checkResidents does not stamp or take down a home relisted under the same lease while its card was being fetched', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1, { cardFailingSince: NOW - CARD_GRACE_MS }));
+  // Same lease, new listing (different web and wallet) during the failing fetch:
+  // the expired grace and the verdict belong to the old listing, not the new one.
+  const relisted = entry(1, { web: 'https://h0000000000000001.other.test', wallet: '0x' + 'cd'.repeat(20), listedAt: NOW });
+  const fetchCard = async () => { store.put(relisted); throw new Error('down'); };
+  await pass(store, { fetchCard }).run();
+  assert.deepEqual(store.get(entry(1).homeId), { ...relisted, wallet: relisted.wallet.toLowerCase() });
+});
+
+test('checkResidents does not stamp or take down a same-lease relisting that only changed category', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1, { cardFailingSince: NOW - CARD_GRACE_MS }));
+  // Same lease, web, wallet and listedAt (a same-wallet relist keeps listedAt),
+  // only the category changed during the failing fetch: still a new listing.
+  const relisted = entry(1, { category: 'search' });
+  const fetchCard = async () => { store.put(relisted); throw new Error('down'); };
+  await pass(store, { fetchCard }).run();
+  assert.deepEqual(store.get(entry(1).homeId), relisted);
+});
+
+test('checkResidents stamps the time after the card fetch, not before it', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1));
+  let clock = NOW;
+  const fetchCard = async () => { clock += 5_000; return card({ payTo: WALLET }); };
+  await checkResidents({ store, lease: (id) => liveLease(id), webOff: () => false, fetchCard, now: () => clock });
+  assert.equal(store.get(entry(1).homeId)!.cardSeenAt, NOW + 5_000);
+});
+
+test('checkResidents does not take down a home relisted under a newer lease earlier in the same pass', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1));
+  store.put(entry(2));
+  // While entry 1's card is fetched, home 2 is relisted under lease-9; the pass's
+  // snapshot still holds lease-2's entry, and lease-2 has stopped.
+  const fetchCard = async (u: string) => { if (u.startsWith(entry(1).web)) store.put(entry(2, { leaseId: 'lease-9' })); return card({ payTo: WALLET }); };
+  const leases = { 'lease-1': liveLease('lease-1'), 'lease-2': { ...liveLease('lease-2'), stopped: true } as DoorLease, 'lease-9': liveLease('lease-9') };
+  await pass(store, { leases, fetchCard }).run();
+  assert.equal(store.get(entry(2).homeId)?.leaseId, 'lease-9');
 });
 
 test('a listing with no cardSeenAt whose first check fails is kept: the 24 hours start at that failure', async () => {
