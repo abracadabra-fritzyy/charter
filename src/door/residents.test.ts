@@ -162,16 +162,35 @@ test('removeIfLease removes only the listing lease\'s entry, and leaves a relist
   assert.equal(s.all().length, 0);
 });
 
-test('removeIfLease leaves an entry whose leaseId matches no live lease in place (pinned: unserved, leaves via relist or grace)', () => {
+test('removeIfLease: a stale-leaseId entry stays for other leases, and checkResidents removes it by its own leaseId', async () => {
   const s = new ResidentStore();
   const id = 'a'.repeat(16);
   s.put(listing({ leaseId: 'lease-gone' }));
   assert.equal(s.removeIfLease(id, 'lease-1'), false);
   assert.equal(s.get(id)?.leaseId, 'lease-gone');
-  // A successor relisting replaces the entry, and that lease can then unlist it.
-  s.put(listing({ leaseId: 'lease-2' }));
-  assert.equal(s.removeIfLease(id, 'lease-2'), true);
+  // The liveness takedown in checkResidents calls removeIfLease with the
+  // entry's own leaseId, which matches even though that lease is gone.
+  assert.equal(s.removeIfLease(id, 'lease-gone'), true);
   assert.equal(s.all().length, 0);
+});
+
+test('cardOkIfLease and cardFailedIfLease stamp only the listing lease\'s entry', () => {
+  const s = new ResidentStore();
+  const id = 'a'.repeat(16);
+  s.put(listing({ leaseId: 'lease-2' }));
+  // The old lease's verdict must not stamp the relisted entry.
+  assert.equal(s.cardFailedIfLease(id, 'lease-1', 100), undefined);
+  assert.equal(s.get(id)?.cardFailingSince, undefined);
+  assert.equal(s.cardOkIfLease(id, 'lease-1', 100), false);
+  assert.equal(s.get(id)?.cardSeenAt, undefined);
+  // The listing lease's own verdict stamps, and keeps the first failure time.
+  assert.equal(s.cardFailedIfLease(id, 'lease-2', 100), 100);
+  assert.equal(s.cardFailedIfLease(id, 'lease-2', 200), 100);
+  assert.equal(s.cardOkIfLease(id, 'lease-2', 300), true);
+  assert.equal(s.get(id)?.cardFailingSince, undefined);
+  assert.equal(s.get(id)?.cardSeenAt, 300);
+  assert.equal(s.cardFailedIfLease('unknown', 'lease-2', 1), undefined);
+  assert.equal(s.cardOkIfLease('unknown', 'lease-2', 1), false);
 });
 
 test('countTick adds an hour only when the payer is the listed wallet, in any case', () => {
