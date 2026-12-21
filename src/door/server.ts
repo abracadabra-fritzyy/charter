@@ -1666,6 +1666,8 @@ export function doorApp(deps: DoorDeps): express.Express {
       // lease has ended is already hidden from GET /v1/residents (leaseLive filter there),
       // and a successor lease listing the home replaces the entry, so no orphan is served.
       const removed = homeId ? residents.store.removeIfLease(homeId, id) : false;
+      // `removed: true` necessarily tells this lease's holder its own
+      // listing existed — intentional, it is the lease's own state.
       // `removed` distinguishes "this lease unlisted its own listing" from
       // "this lease had no listing to remove"; `listed: false` keeps its
       // lease-scoped meaning. `removed: false` deliberately does not say

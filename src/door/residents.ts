@@ -73,6 +73,7 @@ function sameListing(l: ResidentListing | undefined, leaseId: string, identity?:
 
 export class ResidentStore {
   private mem = new Map<string, ResidentListing>();
+  private dirReady = false;
 
   constructor(private readonly file?: string) {}
 
@@ -113,36 +114,54 @@ export class ResidentStore {
    *  and past that deadline the mutator degrades to running unlocked — the
    *  behaviour before this lock existed — instead of stalling the door's event
    *  loop for seconds or failing a request path (the DELETE route's idempotent
-   *  answer, a paid countTick) on contention. Memory-only stores skip it. */
+   *  answer, a paid countTick) on contention. Every degrade and stale-break
+   *  is logged (console.warn) so it is observable to the operator instead of
+   *  silently reintroducing the lost-update race. Memory-only stores skip it. */
   private withLock<T>(fn: () => T): T {
     if (!this.file) return fn();
-    mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     const lock = `${this.file}.lock`;
     const token = randomUUID();
     const deadline = Date.now() + 500;
+    let acquired = false;
+    try {
+      if (!this.dirReady) {
+        mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
+        this.dirReady = true;
+      }
+    } catch (e) {
+      // A lock that cannot even be set up (permissions, read-only dir)
+      // must not turn an otherwise idempotent mutator into a 500:
+      // degrade to unlocked, observably, like the deadline path.
+      console.warn(`residents: lock setup failed (${(e as NodeJS.ErrnoException).code ?? e}), running unlocked`);
+      return fn();
+    }
     for (;;) {
       try {
         const fd = openSync(lock, 'wx', 0o600);
         try {
           writeFileSync(fd, token);
-          return fn();
+          acquired = true;
+        } catch (e) {
+          // Partial lock left behind; the stale bound cleans it up.
+          console.warn(`residents: lock token write failed (${(e as NodeJS.ErrnoException).code ?? e}), running unlocked`);
         } finally {
           closeSync(fd);
-          try {
-            // Unlink only a lock that is still exactly ours. Anything else —
-            // empty, a prefix left by a token write that threw midway, or a
-            // successor's token — is left alone; the stale bound cleans an
-            // orphaned partial lock up, and a successor's lock is never ours
-            // to delete.
-            if (readFileSync(lock, 'utf8') === token) unlinkSync(lock);
-          } catch { /* already broken as stale, or a successor's lock now */ }
         }
+        break;
       } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') {
+          console.warn(`residents: lock open failed (${(e as NodeJS.ErrnoException).code ?? e}), running unlocked`);
+          break;
+        }
         let brokeStale = false;
         try {
           const seen = statSync(lock);
-          if (Date.now() - seen.mtimeMs > 10_000) {
+          // Stale in either direction: an mtime far in the future
+          // (clock skew between processes sharing the dir) would
+          // otherwise never go stale, so every mutator would pay the
+          // full deadline then run unlocked forever.
+          const age = Date.now() - seen.mtimeMs;
+          if (age > 10_000 || age < -10_000) {
             const staleToken = readFileSync(lock, 'utf8');
             // Move the lock aside atomically, then verify what was actually
             // moved: if the stale holder released and a successor took the
@@ -153,6 +172,7 @@ export class ResidentStore {
             if (statSync(aside).mtimeMs === seen.mtimeMs && readFileSync(aside, 'utf8') === staleToken) {
               unlinkSync(aside);
               brokeStale = true;
+              console.warn('residents: broke a stale lockfile');
             } else {
               try { linkSync(aside, lock); } catch { /* a third lock won the instant */ }
               unlinkSync(aside);
@@ -161,13 +181,31 @@ export class ResidentStore {
         } catch { /* fall through to the deadline check below */ }
         if (brokeStale) continue;
         // Contended past the short deadline: degrade to unlocked (the pre-lock
-        // behaviour) rather than stall or fail the caller.
-        if (Date.now() >= deadline) return fn();
+        // behaviour) rather than stall or fail the caller — but say so, so a
+        // contended or orphaned lock cannot silently reintroduce the
+        // lost-update race this lock exists to prevent.
+        if (Date.now() >= deadline) {
+          console.warn('residents: lock contended past deadline, running unlocked');
+          break;
+        }
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
       }
     }
+    try {
+      return fn();
+    } finally {
+      if (acquired) {
+        try {
+          // Unlink only a lock that is still exactly ours. Anything else —
+          // empty, a prefix left by a token write that threw midway, or a
+          // successor's token — is left alone; the stale bound cleans an
+          // orphaned partial lock up, and a successor's lock is never ours
+          // to delete.
+          if (readFileSync(lock, 'utf8') === token) unlinkSync(lock);
+        } catch { /* already broken as stale, or a successor's lock now */ }
+      }
+    }
   }
-
   all(): ResidentListing[] {
     return [...this.load().values()];
   }
@@ -417,7 +455,7 @@ export async function checkResidents(d: {
       // fetch must not back-date cardSeenAt/cardFailingSince or delay takedown.
       const at = d.now();
       const leaseAtVerdict = d.lease(l.leaseId);
-      if (!leaseAtVerdict || leaseAtVerdict.stopped || (!d.skipLiveness && !leaseLive(leaseAtVerdict, at)) || d.webOff(l.homeId)) {
+      if (!leaseAtVerdict || leaseAtVerdict.stopped || (!d.skipLiveness && !leaseLive(leaseAtVerdict, at)) || d.webOff(l.homeId) || homeWebOrigin(l.web, l.homeId) !== l.web) {
         if (d.store.removeIfLease(l.homeId, l.leaseId, l)) d.log?.(`resident ${l.homeId} unlisted: its lease or web name ended`);
         continue;
       }

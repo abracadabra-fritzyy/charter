@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DoorLease } from './ledger.js';
@@ -629,6 +629,56 @@ test('a lockfile that cannot be stat-broken still hits the wait deadline instead
   store.put(entry(1));
   assert.ok(Date.now() - started < 5_000, 'wait stays bounded by the short deadline');
   assert.equal(store.get(entry(1).homeId)?.leaseId, 'lease-1');
+});
+
+test('a lockfile with a far-future mtime is broken as stale instead of stalling every mutator', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reslock-'));
+  const file = join(dir, RESIDENTS_FILE);
+  const lock = file + '.lock';
+  writeFileSync(lock, 'skewed-clock-token');
+  const future = new Date(Date.now() + 60_000);
+  utimesSync(lock, future, future);
+  const store = new ResidentStore(file);
+  const started = Date.now();
+  store.put(entry(1));
+  assert.ok(Date.now() - started < 5_000, 'future-mtime lock does not stall to the deadline');
+  assert.equal(store.get(entry(1).homeId)?.leaseId, 'lease-1');
+  assert.equal(existsSync(lock), false);
+});
+
+test('degrading to unlocked and breaking a stale lock are logged, not silent', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reslock-'));
+  const file = join(dir, RESIDENTS_FILE);
+  const lock = file + '.lock';
+  const warns: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warns.push(args.join(' ')); };
+  try {
+    writeFileSync(lock, 'live-holder-token');
+    new ResidentStore(file).put(entry(1));
+    assert.ok(warns.some((w) => w.includes('running unlocked')), 'degrade is observable');
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
+    new ResidentStore(file).put(entry(2));
+    assert.ok(warns.some((w) => w.includes('broke a stale lockfile')), 'stale-break is observable');
+  } finally {
+    console.warn = origWarn;
+  }
+});
+
+test('a lock that cannot be opened for a non-EEXIST reason degrades instead of throwing', (t) => {
+  if (typeof process.getuid === 'function' && process.getuid() === 0) return t.skip('root ignores directory permissions');
+  const dir = mkdtempSync(join(tmpdir(), 'reslock-'));
+  const file = join(dir, RESIDENTS_FILE);
+  const store = new ResidentStore(file);
+  store.put(entry(1));
+  chmodSync(dir, 0o500);
+  try {
+    // No-op mutator (another lease): must answer, not 500 on the lock.
+    assert.equal(store.removeIfLease(entry(1).homeId, 'lease-2'), false);
+  } finally {
+    chmodSync(dir, 0o700);
+  }
 });
 
 test('put refuses a non-string wallet instead of persisting it coerced', () => {
