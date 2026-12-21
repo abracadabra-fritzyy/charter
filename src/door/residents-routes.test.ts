@@ -112,6 +112,8 @@ test('a listed home appears at /v1/residents with the door\'s facts and no lease
     assert.equal(row.firstParty, true);
     assert.equal(row.cardSeenAt, d.clock.t);
     assert.equal(text.includes(id), false);
+    assert.equal('generation' in row, false);
+    assert.equal(text.includes(String(d.store.get(HOME)!.generation)), false);
   });
 });
 

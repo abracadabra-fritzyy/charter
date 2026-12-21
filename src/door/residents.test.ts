@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DoorLease } from './ledger.js';
@@ -326,7 +326,7 @@ test('checkResidents does not take down a home relisted under a newer lease whil
   const fetchCard = async () => { store.put(entry(1, { leaseId: 'lease-2' })); throw new Error('down'); };
   await pass(store, { leases: { 'lease-1': liveLease('lease-1'), 'lease-2': liveLease('lease-2') }, fetchCard }).run();
   assert.equal(store.get(entry(1).homeId)?.leaseId, 'lease-2');
-  assert.equal(store.get(entry(1).homeId)?.cardFailingSince, undefined);
+  assert.equal(store.get(entry(1).homeId)?.cardFailingSince, NOW - CARD_GRACE_MS);
 });
 
 test('checkResidents does not stamp or take down a home relisted under the same lease while its card was being fetched', async () => {
@@ -351,7 +351,7 @@ test('checkResidents does not stamp or take down a same-lease relisting that onl
   const fetchCard = async () => { store.put(relisted); throw new Error('down'); };
   await pass(store, { fetchCard }).run();
   const stored = store.get(entry(1).homeId)!;
-  assert.deepEqual({ ...stored, generation: undefined }, { ...relisted, generation: undefined });
+  assert.deepEqual({ ...stored, generation: undefined }, { ...relisted, cardFailingSince: NOW - CARD_GRACE_MS, generation: undefined });
   assert.equal(typeof stored.generation, 'string');
 });
 
@@ -359,13 +359,14 @@ test('checkResidents does not stamp or take down an identical same-lease relisti
   const store = new ResidentStore();
   store.put(entry(1, { cardFailingSince: NOW - CARD_GRACE_MS }));
   // Same lease, web, wallet, category and listedAt: only the generation
-  // stamped by put tells this relisting apart from the listing checked, and
-  // put reset its card state, so the expired grace must not take it down.
+  // stamped by put tells this relisting apart from the listing checked, so
+  // this pass must not take it down; the failure clock itself carries over
+  // the relist (same web/wallet), so the next pass still can.
   const checked = store.get(entry(1).homeId)!.generation;
   const fetchCard = async () => { store.put(entry(1)); throw new Error('down'); };
   await pass(store, { fetchCard }).run();
   assert.notEqual(store.get(entry(1).homeId)?.generation, checked);
-  assert.equal(store.get(entry(1).homeId)?.cardFailingSince, undefined);
+  assert.equal(store.get(entry(1).homeId)?.cardFailingSince, NOW - CARD_GRACE_MS);
 });
 
 test('checkResidents does not stamp or take down a listing removed and identically relisted during the fetch', async () => {
@@ -500,4 +501,69 @@ test('residents remove <homeId> removes it and says so; a bad id prints the usag
   assert.equal(residentsCommand([], env, (m) => out.push(m)), 2);
   assert.equal(residentsCommand(['list'], {}, (m) => out.push(m)), 2);
   assert.equal(out.at(-1), 'CHARTER_DATA_DIR is required');
+});
+
+test('repeated identical relists do not reset the card failure clock', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1));
+  const bad = async () => { throw new Error('down'); };
+  const leases = { 'lease-1': { stopped: false, lastTickAt: NOW + 72 * HOUR, offer: { intervalSeconds: 3600 } } as unknown as DoorLease };
+  await pass(store, { now: NOW, leases, fetchCard: bad }).run();
+  assert.equal(store.get(entry(1).homeId)!.cardFailingSince, NOW);
+  for (const at of [NOW + 12 * HOUR, NOW + 23 * HOUR]) {
+    store.put(entry(1));
+    await pass(store, { now: at, leases, fetchCard: bad }).run();
+    assert.equal(store.get(entry(1).homeId)!.cardFailingSince, NOW);
+  }
+  store.put(entry(1));
+  await pass(store, { now: NOW + CARD_GRACE_MS, leases, fetchCard: bad }).run();
+  assert.equal(store.get(entry(1).homeId), undefined);
+});
+
+test('a relist to a new web or wallet starts a fresh card failure clock', () => {
+  const store = new ResidentStore();
+  store.put(entry(1, { cardFailingSince: NOW }));
+  store.put(entry(1, { wallet: '0x' + 'cd'.repeat(20) }));
+  assert.equal(store.get(entry(1).homeId)!.cardFailingSince, undefined);
+  store.put(entry(1, { cardFailingSince: NOW }));
+  store.put(entry(1, { web: 'https://h0000000000000001.other.test' }));
+  assert.equal(store.get(entry(1).homeId)!.cardFailingSince, undefined);
+});
+
+test('cardFailedIfLease clamps a failure start that is ahead of the verdict time', () => {
+  const store = new ResidentStore();
+  store.put(entry(1, { cardFailingSince: NOW + HOUR }));
+  assert.equal(store.cardFailedIfLease(entry(1).homeId, 'lease-1', NOW), NOW);
+  assert.equal(store.get(entry(1).homeId)!.cardFailingSince, NOW);
+});
+
+test('a lease that stops during the card fetch is taken down at verdict time, not stamped', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1));
+  let stopped = false;
+  const fetchCard = async () => { stopped = true; return card({ payTo: WALLET }); };
+  await checkResidents({
+    store,
+    lease: (id) => ({ ...liveLease(id), stopped }) as DoorLease,
+    webOff: () => false,
+    fetchCard,
+    now: () => NOW,
+  });
+  assert.equal(store.get(entry(1).homeId), undefined);
+});
+
+test('the file store breaks a stale lockfile and leaves no lock behind', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reslock-'));
+  const file = join(dir, RESIDENTS_FILE);
+  const lock = file + '.lock';
+  writeFileSync(lock, '');
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(lock, old, old);
+  const store = new ResidentStore(file);
+  store.put(entry(1));
+  assert.equal(store.get(entry(1).homeId)?.leaseId, 'lease-1');
+  assert.equal(existsSync(lock), false);
+  assert.equal(store.removeIfLease(entry(1).homeId, 'lease-2'), false);
+  assert.equal(store.removeIfLease(entry(1).homeId, 'lease-1'), true);
+  assert.equal(existsSync(lock), false);
 });
