@@ -1,4 +1,5 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { DoorLease } from './ledger.js';
 import { safeFetch } from './safe-fetch.js';
@@ -19,6 +20,14 @@ export const MIN_PAID_HOURS = 24;
 /** Slack on top of two intervals before a lease counts as no longer live. */
 const LIVE_SLACK_MS = 10 * 60_000;
 
+/** The identity of one listing, as checked: a relisting under the same lease with a
+ *  new web, wallet or category (or a new listedAt) is a different listing from the
+ *  one checked. A same-wallet relist keeps listedAt and may keep web, wallet and
+ *  category too, so `put` stamps a fresh random generation token on every
+ *  relisting and the identity carries it; the remaining fields are counters and card state,
+ *  which a check itself stamps, so they cannot be part of the identity. */
+export type ListingIdentity = Pick<ResidentListing, 'web' | 'wallet' | 'category' | 'listedAt' | 'generation'>;
+
 export interface ResidentListing {
   homeId: string;
   leaseId: string;
@@ -35,12 +44,28 @@ export interface ResidentListing {
   cardSeenAt?: number;
   /** Epoch ms of the first failed check in the current run of failures. */
   cardFailingSince?: number;
+  /** Stamped by `put` with a fresh random token on every relisting of the home,
+   *  so a relist identical in web/wallet/category/listedAt is still a different
+   *  listing — including after the checked listing was removed in between (a
+   *  counter derived from the stored entry would restamp the same value then),
+   *  and across processes. Absent (or a legacy counter) on entries persisted
+   *  before tokens existed; identity comparison is exact, so a legacy snapshot
+   *  still matches only itself. */
+  generation?: string | number;
 }
 
 /**
  * The listed homes, by home id. A file in the door's data dir, read on every use and written whole (temp
  * file, then rename), so another process sees the current state. With no path it is memory only (tests).
  */
+function sameListing(l: ResidentListing | undefined, leaseId: string, identity?: ListingIdentity): l is ResidentListing {
+  if (!l || l.leaseId !== leaseId) return false;
+  if (!identity) return true;
+  // String() so a legacy/corrupt entry with a non-string wallet compares
+  // (and, by its own leaseId, can still be taken down) instead of throwing.
+  return l.web === identity.web && String(l.wallet).toLowerCase() === String(identity.wallet).toLowerCase() && l.category === identity.category && l.listedAt === identity.listedAt && l.generation === identity.generation;
+}
+
 export class ResidentStore {
   private mem = new Map<string, ResidentListing>();
 
@@ -66,6 +91,60 @@ export class ResidentStore {
     renameSync(tmp, this.file);
   }
 
+  /** Serialises load-modify-save across processes sharing the file: an exclusive
+   *  lockfile (open 'wx') held for the whole mutator, so a concurrent writer's
+   *  update cannot be lost between this load and save. The holder writes a
+   *  random owner token into the lockfile and only ever unlinks a lock whose
+   *  token still matches the one it means to remove — its own on release, or
+   *  the stale holder's when breaking a lock older than the stale bound — so a
+   *  successor's fresh lock is never deleted by a waiter that saw the previous
+   *  lock go stale, nor by a holder whose lock was broken as stale. Waiting is
+   *  bounded by the deadline on every path, including stat/read errors.
+   *  Memory-only stores skip it. */
+  private withLock<T>(fn: () => T): T {
+    if (!this.file) return fn();
+    mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
+    const lock = `${this.file}.lock`;
+    const token = randomUUID();
+    const deadline = Date.now() + 5_000;
+    for (;;) {
+      try {
+        const fd = openSync(lock, 'wx', 0o600);
+        let wroteToken = false;
+        try {
+          writeFileSync(fd, token);
+          wroteToken = true;
+          return fn();
+        } finally {
+          closeSync(fd);
+          try {
+            if (!wroteToken || readFileSync(lock, 'utf8') === token) unlinkSync(lock);
+          } catch { /* already broken as stale, or a successor's lock now */ }
+        }
+      } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+        let brokeStale = false;
+        try {
+          const seen = statSync(lock);
+          if (Date.now() - seen.mtimeMs > 10_000) {
+            const staleToken = readFileSync(lock, 'utf8');
+            // Re-verify immediately before unlinking: if the stale holder
+            // released and a successor took the lock since the stat above,
+            // the token (or the mtime) no longer matches and the fresh lock
+            // must be left alone.
+            if (statSync(lock).mtimeMs === seen.mtimeMs && readFileSync(lock, 'utf8') === staleToken) {
+              unlinkSync(lock);
+              brokeStale = true;
+            }
+          }
+        } catch { /* fall through to the deadline check below */ }
+        if (brokeStale) continue;
+        if (Date.now() >= deadline) throw new Error('residents store lock timeout');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+      }
+    }
+  }
+
   all(): ResidentListing[] {
     return [...this.load().values()];
   }
@@ -79,43 +158,97 @@ export class ResidentStore {
   }
 
   put(l: ResidentListing): void {
-    const map = this.load();
-    map.set(l.homeId, { ...l, wallet: l.wallet.toLowerCase() });
-    this.save(map);
+    this.withLock(() => {
+      const map = this.load();
+      const prev = map.get(l.homeId);
+      const sameCard = prev !== undefined && prev.web === l.web && String(prev.wallet).toLowerCase() === String(l.wallet).toLowerCase();
+      map.set(l.homeId, {
+        ...l,
+        wallet: String(l.wallet).toLowerCase(),
+        generation: randomUUID(),
+        ...(sameCard && l.cardFailingSince === undefined && prev.cardFailingSince !== undefined ? { cardFailingSince: prev.cardFailingSince } : {}),
+        ...(sameCard && l.cardSeenAt === undefined && prev.cardSeenAt !== undefined ? { cardSeenAt: prev.cardSeenAt } : {}),
+      });
+      this.save(map);
+    });
   }
 
+  /** Operator override (the CLI path in this file): removes whatever listing the
+   *  home has, whichever lease made it. The lease-bound invariant applies to the
+   *  DELETE route and checkResidents via removeIfLease, not to this deliberate
+   *  operator removal. */
   remove(homeId: string): boolean {
-    const map = this.load();
-    if (!map.delete(homeId)) return false;
-    this.save(map);
-    return true;
+    return this.withLock(() => {
+      const map = this.load();
+      if (!map.delete(homeId)) return false;
+      this.save(map);
+      return true;
+    });
+  }
+
+  /** Remove a home's listing only when `leaseId` is the lease that made it, in one synchronous
+   *  load-compare-delete under the store lockfile, so the compare and the save are
+   *  atomic against other processes sharing the file too: a relisting under a newer
+   *  lease cannot be taken down by the older lease, and no concurrent writer's
+   *  update (this home's or an unrelated home's) is lost between load and save.
+   *  A persisted entry whose leaseId matches no live lease (legacy/corrupt) is never served
+   *  (the GET leaseLive filter); checkResidents' liveness takedown calls this with the
+   *  entry's own leaseId, which matches, so such an entry is removed on the next pass. A
+   *  DELETE from any other lease still cannot remove it. With `identity` (the listing
+   *  a check actually examined) a relisting under the same lease is left alone too. */
+  removeIfLease(homeId: string, leaseId: string, identity?: ListingIdentity): boolean {
+    return this.withLock(() => {
+      const map = this.load();
+      if (!sameListing(map.get(homeId), leaseId, identity)) return false;
+      map.delete(homeId);
+      this.save(map);
+      return true;
+    });
   }
 
   /** One paid hour on a lease counts toward the listing only when the payer is the listed wallet. */
   countTick(leaseId: string, payer: string | undefined): void {
     if (payer === undefined) return;
-    const map = this.load();
-    const l = [...map.values()].find((x) => x.leaseId === leaseId);
-    if (!l || l.wallet !== payer.toLowerCase()) return;
-    l.selfPaidHours += 1;
-    this.save(map);
+    this.withLock(() => {
+      const map = this.load();
+      const l = [...map.values()].find((x) => x.leaseId === leaseId);
+      if (!l || l.wallet !== payer.toLowerCase()) return;
+      l.selfPaidHours += 1;
+      this.save(map);
+    });
   }
 
-  cardOk(homeId: string, at: number): void {
-    const map = this.load();
-    const l = map.get(homeId);
-    if (!l) return;
-    l.cardSeenAt = at;
-    delete l.cardFailingSince;
-    this.save(map);
+  /** Stamp a good card only on the listing `leaseId` made (and, with `identity`,
+   *  only the exact listing checked), in one synchronous load-compare-write, so a
+   *  relisting — under a newer lease, or the same lease with a new web/wallet —
+   *  between the card fetch and the stamp never inherits the old verdict. */
+  cardOkIfLease(homeId: string, leaseId: string, at: number, identity?: ListingIdentity): boolean {
+    return this.withLock(() => {
+      const map = this.load();
+      const l = map.get(homeId);
+      if (!sameListing(l, leaseId, identity)) return false;
+      l.cardSeenAt = at;
+      delete l.cardFailingSince;
+      this.save(map);
+      return true;
+    });
   }
 
-  cardFailed(homeId: string, at: number): void {
-    const map = this.load();
-    const l = map.get(homeId);
-    if (!l || l.cardFailingSince !== undefined) return;
-    l.cardFailingSince = at;
-    this.save(map);
+  /** Stamp a failed card only on the listing `leaseId` made (and, with `identity`,
+   *  only the exact listing checked), in one synchronous load-compare-write. Returns
+   *  the run-of-failures start for that listing, or undefined when the entry is gone,
+   *  now belongs to another lease, or was relisted under the same lease. */
+  cardFailedIfLease(homeId: string, leaseId: string, at: number, identity?: ListingIdentity): number | undefined {
+    return this.withLock(() => {
+      const map = this.load();
+      const l = map.get(homeId);
+      if (!sameListing(l, leaseId, identity)) return undefined;
+      if (l.cardFailingSince === undefined || l.cardFailingSince > at) {
+        l.cardFailingSince = at;
+        this.save(map);
+      }
+      return l.cardFailingSince;
+    });
   }
 }
 
@@ -221,9 +354,13 @@ export async function checkResidents(d: {
     try {
       const now = d.now();
       const lease = d.lease(l.leaseId);
+      // Every takedown here is bound to the snapshot listing like the DELETE route is
+      // lease-bound: the pass works from a snapshot and awaits card fetches, so by the
+      // time it acts the home may have been relisted — under a newer lease, or the same
+      // lease with a new web/wallet — and the old listing's verdict must not remove
+      // (or stamp card state onto) the new listing.
       if (!lease || lease.stopped || (!d.skipLiveness && !leaseLive(lease, now)) || d.webOff(l.homeId) || homeWebOrigin(l.web, l.homeId) !== l.web) {
-        d.store.remove(l.homeId);
-        d.log?.(`resident ${l.homeId} unlisted: its lease or web name ended`);
+        if (d.store.removeIfLease(l.homeId, l.leaseId, l)) d.log?.(`resident ${l.homeId} unlisted: its lease or web name ended`);
         continue;
       }
       let ok = false;
@@ -232,15 +369,21 @@ export async function checkResidents(d: {
       } catch {
         ok = false;
       }
-      if (ok) {
-        d.store.cardOk(l.homeId, now);
+      // Stamp with the time the verdict landed, not the pre-fetch time: a slow
+      // fetch must not back-date cardSeenAt/cardFailingSince or delay takedown.
+      const at = d.now();
+      const leaseAtVerdict = d.lease(l.leaseId);
+      if (!leaseAtVerdict || leaseAtVerdict.stopped || (!d.skipLiveness && !leaseLive(leaseAtVerdict, at)) || d.webOff(l.homeId)) {
+        if (d.store.removeIfLease(l.homeId, l.leaseId, l)) d.log?.(`resident ${l.homeId} unlisted: its lease or web name ended`);
         continue;
       }
-      d.store.cardFailed(l.homeId, now);
-      const since = d.store.get(l.homeId)?.cardFailingSince;
-      if (since !== undefined && now - since >= CARD_GRACE_MS) {
-        d.store.remove(l.homeId);
-        d.log?.(`resident ${l.homeId} unlisted: its card failed for 24 hours`);
+      if (ok) {
+        d.store.cardOkIfLease(l.homeId, l.leaseId, at, l);
+        continue;
+      }
+      const since = d.store.cardFailedIfLease(l.homeId, l.leaseId, at, l);
+      if (since !== undefined && at - since >= CARD_GRACE_MS) {
+        if (d.store.removeIfLease(l.homeId, l.leaseId, l)) d.log?.(`resident ${l.homeId} unlisted: its card failed for 24 hours`);
       }
     } catch (e) {
       d.log?.(`resident ${l.homeId} check failed: ${e instanceof Error ? e.message : String(e)}`);
