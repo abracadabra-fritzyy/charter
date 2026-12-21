@@ -147,6 +147,33 @@ test('put lower-cases the wallet and a second put of the same home replaces it',
   assert.equal(s.all().length, 0);
 });
 
+test('removeIfLease removes only the listing lease\'s entry, and leaves a relisted entry alone', () => {
+  const s = new ResidentStore();
+  const id = 'a'.repeat(16);
+  s.put(listing());
+  assert.equal(s.removeIfLease(id, 'lease-2'), false);
+  assert.equal(s.get(id)?.leaseId, 'lease-1');
+  // Relisted under a newer lease: the older lease's remove is now a no-op.
+  s.put(listing({ leaseId: 'lease-2' }));
+  assert.equal(s.removeIfLease(id, 'lease-1'), false);
+  assert.equal(s.get(id)?.leaseId, 'lease-2');
+  assert.equal(s.removeIfLease(id, 'lease-2'), true);
+  assert.equal(s.removeIfLease(id, 'lease-2'), false);
+  assert.equal(s.all().length, 0);
+});
+
+test('removeIfLease leaves an entry whose leaseId matches no live lease in place (pinned: unserved, leaves via relist or grace)', () => {
+  const s = new ResidentStore();
+  const id = 'a'.repeat(16);
+  s.put(listing({ leaseId: 'lease-gone' }));
+  assert.equal(s.removeIfLease(id, 'lease-1'), false);
+  assert.equal(s.get(id)?.leaseId, 'lease-gone');
+  // A successor relisting replaces the entry, and that lease can then unlist it.
+  s.put(listing({ leaseId: 'lease-2' }));
+  assert.equal(s.removeIfLease(id, 'lease-2'), true);
+  assert.equal(s.all().length, 0);
+});
+
 test('countTick adds an hour only when the payer is the listed wallet, in any case', () => {
   const s = new ResidentStore();
   s.put(listing());
@@ -268,6 +295,29 @@ test('checkResidents keeps a listing through 23 hours of failed cards and remove
   assert.ok(store.get(entry(1).homeId));
   await pass(store, { now: NOW + CARD_GRACE_MS, leases, fetchCard: bad }).run();
   assert.equal(store.get(entry(1).homeId), undefined);
+});
+
+test('checkResidents does not take down a home relisted under a newer lease while its card was being fetched', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1, { cardFailingSince: NOW - CARD_GRACE_MS }));
+  // The home is relisted under lease-2 during the (failing) card fetch for lease-1's
+  // entry: the expired grace belongs to the old listing, not the new one.
+  const fetchCard = async () => { store.put(entry(1, { leaseId: 'lease-2' })); throw new Error('down'); };
+  await pass(store, { leases: { 'lease-1': liveLease('lease-1'), 'lease-2': liveLease('lease-2') }, fetchCard }).run();
+  assert.equal(store.get(entry(1).homeId)?.leaseId, 'lease-2');
+  assert.equal(store.get(entry(1).homeId)?.cardFailingSince, undefined);
+});
+
+test('checkResidents does not take down a home relisted under a newer lease earlier in the same pass', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1));
+  store.put(entry(2));
+  // While entry 1's card is fetched, home 2 is relisted under lease-9; the pass's
+  // snapshot still holds lease-2's entry, and lease-2 has stopped.
+  const fetchCard = async (u: string) => { if (u.startsWith(entry(1).web)) store.put(entry(2, { leaseId: 'lease-9' })); return card({ payTo: WALLET }); };
+  const leases = { 'lease-1': liveLease('lease-1'), 'lease-2': { ...liveLease('lease-2'), stopped: true } as DoorLease, 'lease-9': liveLease('lease-9') };
+  await pass(store, { leases, fetchCard }).run();
+  assert.equal(store.get(entry(2).homeId)?.leaseId, 'lease-9');
 });
 
 test('a listing with no cardSeenAt whose first check fails is kept: the 24 hours start at that failure', async () => {
