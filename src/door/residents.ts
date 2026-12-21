@@ -20,8 +20,11 @@ export const MIN_PAID_HOURS = 24;
 const LIVE_SLACK_MS = 10 * 60_000;
 
 /** The identity of one listing, as checked: a relisting under the same lease with a
- *  new web/wallet (or a new listedAt) is a different listing from the one checked. */
-export type ListingIdentity = Pick<ResidentListing, 'web' | 'wallet' | 'listedAt'>;
+ *  new web, wallet or category (or a new listedAt) is a different listing from the
+ *  one checked. A same-wallet relist keeps listedAt, so category is what tells a
+ *  re-categorised listing apart; the remaining fields are counters and card state,
+ *  which a check itself stamps, so they cannot be part of the identity. */
+export type ListingIdentity = Pick<ResidentListing, 'web' | 'wallet' | 'category' | 'listedAt'>;
 
 export interface ResidentListing {
   homeId: string;
@@ -48,7 +51,7 @@ export interface ResidentListing {
 function sameListing(l: ResidentListing | undefined, leaseId: string, identity?: ListingIdentity): l is ResidentListing {
   if (!l || l.leaseId !== leaseId) return false;
   if (!identity) return true;
-  return l.web === identity.web && l.wallet.toLowerCase() === identity.wallet.toLowerCase() && l.listedAt === identity.listedAt;
+  return l.web === identity.web && l.wallet.toLowerCase() === identity.wallet.toLowerCase() && l.category === identity.category && l.listedAt === identity.listedAt;
 }
 
 export class ResidentStore {
@@ -126,23 +129,6 @@ export class ResidentStore {
     const l = [...map.values()].find((x) => x.leaseId === leaseId);
     if (!l || l.wallet !== payer.toLowerCase()) return;
     l.selfPaidHours += 1;
-    this.save(map);
-  }
-
-  cardOk(homeId: string, at: number): void {
-    const map = this.load();
-    const l = map.get(homeId);
-    if (!l) return;
-    l.cardSeenAt = at;
-    delete l.cardFailingSince;
-    this.save(map);
-  }
-
-  cardFailed(homeId: string, at: number): void {
-    const map = this.load();
-    const l = map.get(homeId);
-    if (!l || l.cardFailingSince !== undefined) return;
-    l.cardFailingSince = at;
     this.save(map);
   }
 
@@ -293,12 +279,15 @@ export async function checkResidents(d: {
       } catch {
         ok = false;
       }
+      // Stamp with the time the verdict landed, not the pre-fetch time: a slow
+      // fetch must not back-date cardSeenAt/cardFailingSince or delay takedown.
+      const at = d.now();
       if (ok) {
-        d.store.cardOkIfLease(l.homeId, l.leaseId, now, l);
+        d.store.cardOkIfLease(l.homeId, l.leaseId, at, l);
         continue;
       }
-      const since = d.store.cardFailedIfLease(l.homeId, l.leaseId, now, l);
-      if (since !== undefined && now - since >= CARD_GRACE_MS) {
+      const since = d.store.cardFailedIfLease(l.homeId, l.leaseId, at, l);
+      if (since !== undefined && at - since >= CARD_GRACE_MS) {
         if (d.store.removeIfLease(l.homeId, l.leaseId, l)) d.log?.(`resident ${l.homeId} unlisted: its card failed for 24 hours`);
       }
     } catch (e) {
