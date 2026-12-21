@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DoorLease } from './ledger.js';
@@ -556,7 +556,7 @@ test('the file store breaks a stale lockfile and leaves no lock behind', () => {
   const dir = mkdtempSync(join(tmpdir(), 'reslock-'));
   const file = join(dir, RESIDENTS_FILE);
   const lock = file + '.lock';
-  writeFileSync(lock, '');
+  writeFileSync(lock, 'dead-holder-token');
   const old = new Date(Date.now() - 60_000);
   utimesSync(lock, old, old);
   const store = new ResidentStore(file);
@@ -566,4 +566,28 @@ test('the file store breaks a stale lockfile and leaves no lock behind', () => {
   assert.equal(store.removeIfLease(entry(1).homeId, 'lease-2'), false);
   assert.equal(store.removeIfLease(entry(1).homeId, 'lease-1'), true);
   assert.equal(existsSync(lock), false);
+});
+
+test('a fresh lockfile is another holder\'s: the waiter times out and leaves its owner token untouched', { timeout: 15_000 }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reslock-'));
+  const file = join(dir, RESIDENTS_FILE);
+  const lock = file + '.lock';
+  writeFileSync(lock, 'live-holder-token');
+  const store = new ResidentStore(file);
+  assert.throws(() => store.put(entry(1)), /residents store lock timeout/);
+  assert.equal(readFileSync(lock, 'utf8'), 'live-holder-token');
+});
+
+test('a lockfile that cannot be stat-broken still hits the wait deadline instead of spinning', { timeout: 15_000 }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reslock-'));
+  const file = join(dir, RESIDENTS_FILE);
+  const lock = file + '.lock';
+  // A directory at the lock path: open 'wx' reports EEXIST, the stale check
+  // sees an old mtime, and unlinking it fails — the error path must still
+  // honour the deadline rather than retrying forever.
+  mkdirSync(lock);
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(lock, old, old);
+  const store = new ResidentStore(file);
+  assert.throws(() => store.put(entry(1)), /residents store lock timeout/);
 });

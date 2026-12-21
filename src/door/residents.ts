@@ -93,27 +93,52 @@ export class ResidentStore {
 
   /** Serialises load-modify-save across processes sharing the file: an exclusive
    *  lockfile (open 'wx') held for the whole mutator, so a concurrent writer's
-   *  update cannot be lost between this load and save. A lock older than the
-   *  stale bound is a crashed holder's and is broken. Memory-only stores skip it. */
+   *  update cannot be lost between this load and save. The holder writes a
+   *  random owner token into the lockfile and only ever unlinks a lock whose
+   *  token still matches the one it means to remove — its own on release, or
+   *  the stale holder's when breaking a lock older than the stale bound — so a
+   *  successor's fresh lock is never deleted by a waiter that saw the previous
+   *  lock go stale, nor by a holder whose lock was broken as stale. Waiting is
+   *  bounded by the deadline on every path, including stat/read errors.
+   *  Memory-only stores skip it. */
   private withLock<T>(fn: () => T): T {
     if (!this.file) return fn();
     mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
     const lock = `${this.file}.lock`;
+    const token = randomUUID();
     const deadline = Date.now() + 5_000;
     for (;;) {
       try {
         const fd = openSync(lock, 'wx', 0o600);
+        let wroteToken = false;
         try {
+          writeFileSync(fd, token);
+          wroteToken = true;
           return fn();
         } finally {
           closeSync(fd);
-          try { unlinkSync(lock); } catch { /* already broken as stale */ }
+          try {
+            if (!wroteToken || readFileSync(lock, 'utf8') === token) unlinkSync(lock);
+          } catch { /* already broken as stale, or a successor's lock now */ }
         }
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e;
+        let brokeStale = false;
         try {
-          if (Date.now() - statSync(lock).mtimeMs > 10_000) { unlinkSync(lock); continue; }
-        } catch { continue; }
+          const seen = statSync(lock);
+          if (Date.now() - seen.mtimeMs > 10_000) {
+            const staleToken = readFileSync(lock, 'utf8');
+            // Re-verify immediately before unlinking: if the stale holder
+            // released and a successor took the lock since the stat above,
+            // the token (or the mtime) no longer matches and the fresh lock
+            // must be left alone.
+            if (statSync(lock).mtimeMs === seen.mtimeMs && readFileSync(lock, 'utf8') === staleToken) {
+              unlinkSync(lock);
+              brokeStale = true;
+            }
+          }
+        } catch { /* fall through to the deadline check below */ }
+        if (brokeStale) continue;
         if (Date.now() >= deadline) throw new Error('residents store lock timeout');
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
       }
