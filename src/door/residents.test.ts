@@ -357,18 +357,34 @@ test('checkResidents does not stamp or take down a same-lease relisting that onl
   assert.equal(typeof stored.generation, 'string');
 });
 
-test('checkResidents does not stamp or take down an identical same-lease relisting during the fetch', async () => {
+test('checkResidents still stamps and takes down after an identical re-put during the fetch', async () => {
   const store = new ResidentStore();
   store.put(entry(1, { cardFailingSince: NOW - CARD_GRACE_MS }));
-  // Same lease, web, wallet, category and listedAt: only the generation
-  // stamped by put tells this relisting apart from the listing checked, so
-  // this pass must not take it down; the failure clock itself carries over
-  // the relist (same web/wallet), so the next pass still can.
+  // Same lease, web, wallet, category and listedAt: an identical re-put is
+  // the same listing, so put keeps its generation and this pass's verdict
+  // still lands — the expired failure clock takes it down instead of the
+  // refresh silently dodging the takedown until a later pass.
   const checked = store.get(entry(1).homeId)!.generation;
-  const fetchCard = async () => { store.put(entry(1)); throw new Error('down'); };
+  const fetchCard = async () => { store.put(entry(1)); assert.equal(store.get(entry(1).homeId)?.generation, checked); throw new Error('down'); };
   await pass(store, { fetchCard }).run();
-  assert.notEqual(store.get(entry(1).homeId)?.generation, checked);
-  assert.equal(store.get(entry(1).homeId)?.cardFailingSince, NOW - CARD_GRACE_MS);
+  assert.equal(store.get(entry(1).homeId), undefined);
+});
+
+test('put keeps the generation on an identical re-put and restamps it when the identity changes', () => {
+  const store = new ResidentStore();
+  store.put(entry(1));
+  const first = store.get(entry(1).homeId)!.generation;
+  assert.equal(typeof first, 'string');
+  // Identical re-put: same listing, same generation, so a verdict bound to
+  // the earlier snapshot still stamps.
+  const snapshot = store.get(entry(1).homeId)!;
+  store.put(entry(1));
+  assert.equal(store.get(entry(1).homeId)?.generation, first);
+  assert.equal(store.cardOkIfLease(entry(1).homeId, 'lease-1', NOW, snapshot), true);
+  assert.equal(store.get(entry(1).homeId)?.cardSeenAt, NOW);
+  // Any identity change is a new listing with a fresh generation.
+  store.put(entry(1, { category: 'search' }));
+  assert.notEqual(store.get(entry(1).homeId)?.generation, first);
 });
 
 test('checkResidents does not stamp or take down a listing removed and identically relisted during the fetch', async () => {

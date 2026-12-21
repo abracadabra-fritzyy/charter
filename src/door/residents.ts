@@ -23,9 +23,13 @@ const LIVE_SLACK_MS = 10 * 60_000;
 /** The identity of one listing, as checked: a relisting under the same lease with a
  *  new web, wallet or category (or a new listedAt) is a different listing from the
  *  one checked. A same-wallet relist keeps listedAt and may keep web, wallet and
- *  category too, so `put` stamps a fresh random generation token on every
- *  relisting and the identity carries it; the remaining fields are counters and card state,
- *  which a check itself stamps, so they cannot be part of the identity. */
+ *  category too, so the identity also carries a generation token: `put` stamps a
+ *  fresh random one when the identity fields change or no entry is stored (a
+ *  listing removed and identically relisted is still a different listing), and
+ *  keeps the stored token on an identical re-put, so a check already in flight
+ *  still stamps (or takes down) the listing it examined instead of silently
+ *  no-oping on a routine refresh. The remaining fields are counters and card
+ *  state, which a check itself stamps, so they cannot be part of the identity. */
 export type ListingIdentity = Pick<ResidentListing, 'web' | 'wallet' | 'category' | 'listedAt' | 'generation'>;
 
 export interface ResidentListing {
@@ -44,13 +48,14 @@ export interface ResidentListing {
   cardSeenAt?: number;
   /** Epoch ms of the first failed check in the current run of failures. */
   cardFailingSince?: number;
-  /** Stamped by `put` with a fresh random token on every relisting of the home,
-   *  so a relist identical in web/wallet/category/listedAt is still a different
-   *  listing — including after the checked listing was removed in between (a
+  /** Stamped by `put` with a fresh random token whenever the listing identity
+   *  (lease, web, wallet, category, listedAt) changes or no entry is stored, so
+   *  a listing removed and identically relisted is still a different listing (a
    *  counter derived from the stored entry would restamp the same value then),
-   *  and across processes. Absent (or a legacy counter) on entries persisted
-   *  before tokens existed; identity comparison is exact, so a legacy snapshot
-   *  still matches only itself. */
+   *  across processes too. An identical re-put keeps the stored token, so an
+   *  in-flight check's verdict still lands on the listing it examined. Absent
+   *  (or a legacy counter) on entries persisted before tokens existed; identity
+   *  comparison is exact, so a legacy snapshot still matches only itself. */
   generation?: string | number;
 }
 
@@ -189,10 +194,16 @@ export class ResidentStore {
       // a relist under a different lease (or category) is a new listing and
       // must not inherit the previous listing's failure clock.
       const sameCard = prev !== undefined && prev.leaseId === l.leaseId && prev.category === l.category && prev.web === l.web && String(prev.wallet).toLowerCase() === l.wallet.toLowerCase();
+      // Restamp the generation only when the listing identity actually
+      // changes (or there is no stored entry): an identical re-put is the
+      // same listing, and restamping would make an in-flight check's
+      // identity snapshot silently stop matching, so its verdict — stamp
+      // or takedown — would no-op on a routine refresh.
+      const sameIdentity = sameCard && prev?.listedAt === l.listedAt;
       map.set(l.homeId, {
         ...l,
         wallet: l.wallet.toLowerCase(),
-        generation: randomUUID(),
+        generation: sameIdentity ? prev?.generation : randomUUID(),
         ...(sameCard && l.cardFailingSince === undefined && prev.cardFailingSince !== undefined ? { cardFailingSince: prev.cardFailingSince } : {}),
         ...(sameCard && l.cardSeenAt === undefined && prev.cardSeenAt !== undefined ? { cardSeenAt: prev.cardSeenAt } : {}),
       });
