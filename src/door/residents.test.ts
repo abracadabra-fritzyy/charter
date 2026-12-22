@@ -209,6 +209,15 @@ test('countTick adds an hour only when the payer is the listed wallet on that le
   assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 2);
 });
 
+test('countTick credits a legacy listing whose stored wallet is mixed-case', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reslock-'));
+  const file = join(dir, RESIDENTS_FILE);
+  writeFileSync(file, JSON.stringify([{ ...entry(1), wallet: '0x' + 'Ab'.repeat(20) }]));
+  const s = new ResidentStore(file);
+  s.countTick('lease-1', WALLET);
+  assert.equal(s.get(entry(1).homeId)?.selfPaidHours, 1);
+});
+
 test('cardFailedIfLease keeps the first failure time, and cardOkIfLease clears it', () => {
   const s = new ResidentStore();
   const id = 'a'.repeat(16);
@@ -650,7 +659,7 @@ test('a lockfile that cannot be stat-broken still hits the wait deadline instead
   assert.equal(store.get(entry(1).homeId)?.leaseId, 'lease-1');
 });
 
-test('a lockfile with a far-future mtime is broken as stale instead of stalling every mutator', () => {
+test('a lockfile with a far-future mtime is not broken instantly (skewed holder may be live), but an unchanged one is broken after the wait deadline', () => {
   const dir = mkdtempSync(join(tmpdir(), 'reslock-'));
   const file = join(dir, RESIDENTS_FILE);
   const lock = file + '.lock';
@@ -660,7 +669,9 @@ test('a lockfile with a far-future mtime is broken as stale instead of stalling 
   const store = new ResidentStore(file);
   const started = Date.now();
   store.put(entry(1));
-  assert.ok(Date.now() - started < 5_000, 'future-mtime lock does not stall to the deadline');
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed >= 400, 'future-mtime lock observed unchanged for the wait deadline before breaking, not broken on sight');
+  assert.ok(elapsed < 5_000, 'future-mtime orphan does not stall every mutator forever');
   assert.equal(store.get(entry(1).homeId)?.leaseId, 'lease-1');
   assert.equal(existsSync(lock), false);
 });

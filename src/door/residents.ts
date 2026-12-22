@@ -74,6 +74,7 @@ function sameListing(l: ResidentListing | undefined, leaseId: string, identity?:
 export class ResidentStore {
   private mem = new Map<string, ResidentListing>();
   private dirReady = false;
+  private lastAsideSweep = 0;
 
   constructor(private readonly file?: string) {}
 
@@ -124,7 +125,8 @@ export class ResidentStore {
     if (!this.file) return fn();
     const lock = `${this.file}.lock`;
     const token = randomUUID();
-    const deadline = Date.now() + 500;
+    let deadline = Date.now() + 500;
+    let futureSeen: { token: string; mtimeMs: number; since: number } | undefined;
     let acquired = false;
     try {
       if (!this.dirReady) {
@@ -163,12 +165,27 @@ export class ResidentStore {
         let brokeStale = false;
         try {
           const seen = statSync(lock);
-          // Stale in either direction: an mtime far in the future
-          // (clock skew between processes sharing the dir) would
-          // otherwise never go stale, so every mutator would pay the
-          // full deadline then run unlocked forever.
+          // An mtime far in the future (clock skew between processes
+          // sharing the dir) is NOT by itself proof of a dead holder:
+          // the skewed process may be mid-mutator right now, and
+          // breaking its lock immediately would let both write. A
+          // normal holder finishes in milliseconds, so a future-mtime
+          // lock is only broken after the same token+mtime has been
+          // observed unchanged for the whole wait deadline — by then
+          // this waiter would degrade to running unlocked anyway, so
+          // breaking and acquiring properly is no worse, and it stops
+          // an orphaned skewed lock stalling every later mutator.
           const age = Date.now() - seen.mtimeMs;
-          if (age > 10_000 || age < -10_000) {
+          let futureOrphan = false;
+          if (age < -10_000) {
+            const tok = readFileSync(lock, 'utf8');
+            if (futureSeen && futureSeen.token === tok && futureSeen.mtimeMs === seen.mtimeMs) {
+              futureOrphan = Date.now() - futureSeen.since >= 450;
+            } else {
+              futureSeen = { token: tok, mtimeMs: seen.mtimeMs, since: Date.now() };
+            }
+          }
+          if (age > 10_000 || futureOrphan) {
             const staleToken = readFileSync(lock, 'utf8');
             // Move the lock aside atomically, then verify what was actually
             // moved: if the stale holder released and a successor took the
@@ -186,7 +203,7 @@ export class ResidentStore {
             }
           }
         } catch { /* fall through to the deadline check below */ }
-        if (brokeStale) continue;
+        if (brokeStale) { deadline = Math.max(deadline, Date.now() + 500); continue; }
         // Contended past the short deadline: degrade to unlocked (the pre-lock
         // behaviour) rather than stall or fail the caller — but say so, so a
         // contended or orphaned lock cannot silently reintroduce the
@@ -204,6 +221,10 @@ export class ResidentStore {
       // bound, so an aside a live breaker is still verifying is never
       // touched. Best-effort like the rest of the lock.
       try {
+        // Throttled: a directory scan on every mutator is wasteful;
+        // asides only become sweepable after the stale bound anyway.
+        if (Date.now() - this.lastAsideSweep < 10_000) throw new Error('sweep throttled');
+        this.lastAsideSweep = Date.now();
         const prefix = `${basename(lock)}.stale-`;
         for (const name of readdirSync(dirname(lock))) {
           if (!name.startsWith(prefix)) continue;
@@ -330,7 +351,7 @@ export class ResidentStore {
         return;
       }
       const l = matches[0];
-      if (!l || l.wallet !== payer.toLowerCase()) return;
+      if (!l || typeof l.wallet !== 'string' || l.wallet.toLowerCase() !== payer.toLowerCase()) return;
       l.selfPaidHours += 1;
       this.save(map);
     });
