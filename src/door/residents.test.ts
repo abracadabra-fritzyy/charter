@@ -723,3 +723,53 @@ test('put refuses a non-string wallet instead of persisting it coerced', () => {
   assert.throws(() => store.put({ ...entry(1), wallet: 123 } as unknown as ResidentListing), /wallet must be a string/);
   assert.equal(store.get(entry(1).homeId), undefined);
 });
+
+test('a degraded lease-bound mutator names itself in the unlock warning', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reslock-'));
+  const file = join(dir, RESIDENTS_FILE);
+  const lock = file + '.lock';
+  const store = new ResidentStore(file);
+  store.put(entry(1));
+  writeFileSync(lock, 'live-holder-token');
+  const warns: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warns.push(args.join(' ')); };
+  try {
+    assert.equal(store.removeIfLease(entry(1).homeId, 'lease-2'), false);
+  } finally {
+    console.warn = origWarn;
+  }
+  assert.ok(warns.some((w) => w.includes('removeIfLease') && w.includes('running unlocked')), `degrade warning names the lease-bound op: ${warns.join(' | ')}`);
+});
+
+test('countTick credits no home when duplicate listings share one lease', () => {
+  const s = new ResidentStore();
+  s.put(listing());
+  s.put(listing({ homeId: 'b'.repeat(16) }));
+  const warns: string[] = [];
+  const origWarn = console.warn;
+  console.warn = (...args: unknown[]) => { warns.push(args.join(' ')); };
+  try {
+    s.countTick('lease-1', PAY);
+  } finally {
+    console.warn = origWarn;
+  }
+  assert.equal(s.get('a'.repeat(16))?.selfPaidHours, 0);
+  assert.equal(s.get('b'.repeat(16))?.selfPaidHours, 0);
+  assert.ok(warns.some((w) => w.includes('countTick')), 'duplicate-lease refusal is observable');
+});
+
+test('stale-lock asides older than the stale bound are swept, fresh ones kept', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reslock-'));
+  const file = join(dir, RESIDENTS_FILE);
+  const lock = file + '.lock';
+  const oldAside = `${lock}.stale-oldtoken`;
+  const freshAside = `${lock}.stale-freshtoken`;
+  writeFileSync(oldAside, 'x');
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(oldAside, old, old);
+  writeFileSync(freshAside, 'x');
+  new ResidentStore(file).put(entry(1));
+  assert.equal(existsSync(oldAside), false, 'old aside swept');
+  assert.equal(existsSync(freshAside), true, 'fresh aside (a breaker may still hold it) kept');
+});

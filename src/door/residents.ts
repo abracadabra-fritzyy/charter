@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { closeSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import type { DoorLease } from './ledger.js';
 import { safeFetch } from './safe-fetch.js';
 
@@ -116,8 +116,11 @@ export class ResidentStore {
    *  loop for seconds or failing a request path (the DELETE route's idempotent
    *  answer, a paid countTick) on contention. Every degrade and stale-break
    *  is logged (console.warn) so it is observable to the operator instead of
-   *  silently reintroducing the lost-update race. Memory-only stores skip it. */
-  private withLock<T>(fn: () => T): T {
+   *  silently reintroducing the lost-update race, and names the mutator, so a
+   *  degraded lease-bound operation (removeIfLease, the card stamps) is
+   *  distinguishable in the log from a degraded put/countTick. Memory-only
+   *  stores skip it. */
+  private withLock<T>(op: string, fn: () => T): T {
     if (!this.file) return fn();
     const lock = `${this.file}.lock`;
     const token = randomUUID();
@@ -132,7 +135,7 @@ export class ResidentStore {
       // A lock that cannot even be set up (permissions, read-only dir)
       // must not turn an otherwise idempotent mutator into a 500:
       // degrade to unlocked, observably, like the deadline path.
-      console.warn(`residents: lock setup failed (${(e as NodeJS.ErrnoException).code ?? e}), running unlocked`);
+      console.warn(`residents: ${op}: lock setup failed (${(e as NodeJS.ErrnoException).code ?? e}), running unlocked`);
       return fn();
     }
     for (;;) {
@@ -147,14 +150,14 @@ export class ResidentStore {
           // here instead of leaving an empty/partial orphan that stalls
           // every later mutator to the deadline until the stale bound.
           try { unlinkSync(lock); } catch { /* stale bound is the backstop */ }
-          console.warn(`residents: lock token write failed (${(e as NodeJS.ErrnoException).code ?? e}), running unlocked`);
+          console.warn(`residents: ${op}: lock token write failed (${(e as NodeJS.ErrnoException).code ?? e}), running unlocked`);
         } finally {
           closeSync(fd);
         }
         break;
       } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== 'EEXIST') {
-          console.warn(`residents: lock open failed (${(e as NodeJS.ErrnoException).code ?? e}), running unlocked`);
+          console.warn(`residents: ${op}: lock open failed (${(e as NodeJS.ErrnoException).code ?? e}), running unlocked`);
           break;
         }
         let brokeStale = false;
@@ -189,11 +192,25 @@ export class ResidentStore {
         // contended or orphaned lock cannot silently reintroduce the
         // lost-update race this lock exists to prevent.
         if (Date.now() >= deadline) {
-          console.warn('residents: lock contended past deadline, running unlocked');
+          console.warn(`residents: ${op}: lock contended past deadline, running unlocked`);
           break;
         }
         Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
       }
+    }
+    if (acquired) {
+      // Sweep stale-break asides a breaker could not unlink (crash between
+      // rename and unlink, unlink failure): only ones older than the stale
+      // bound, so an aside a live breaker is still verifying is never
+      // touched. Best-effort like the rest of the lock.
+      try {
+        const prefix = `${basename(lock)}.stale-`;
+        for (const name of readdirSync(dirname(lock))) {
+          if (!name.startsWith(prefix)) continue;
+          const aside = join(dirname(lock), name);
+          try { if (Date.now() - statSync(aside).mtimeMs > 10_000) unlinkSync(aside); } catch { /* raced away */ }
+        }
+      } catch { /* sweep is housekeeping, never a mutator failure */ }
     }
     try {
       return fn();
@@ -228,7 +245,7 @@ export class ResidentStore {
     // request into a 500. (A legacy persisted entry's wallet is still
     // compared defensively in sameListing/put's sameCard check.)
     if (typeof l.wallet !== 'string') throw new TypeError('resident listing wallet must be a string');
-    this.withLock(() => {
+    this.withLock('put', () => {
       const map = this.load();
       const prev = map.get(l.homeId);
       // Card state carries over only within the same lease and category:
@@ -257,7 +274,7 @@ export class ResidentStore {
    *  DELETE route and checkResidents via removeIfLease, not to this deliberate
    *  operator removal. */
   remove(homeId: string): boolean {
-    return this.withLock(() => {
+    return this.withLock('remove', () => {
       const map = this.load();
       if (!map.delete(homeId)) return false;
       this.save(map);
@@ -279,7 +296,7 @@ export class ResidentStore {
    *  DELETE from any other lease still cannot remove it. With `identity` (the listing
    *  a check actually examined) a relisting under the same lease is left alone too. */
   removeIfLease(homeId: string, leaseId: string, identity?: ListingIdentity): boolean {
-    return this.withLock(() => {
+    return this.withLock('removeIfLease', () => {
       const map = this.load();
       if (!sameListing(map.get(homeId), leaseId, identity)) return false;
       map.delete(homeId);
@@ -291,9 +308,16 @@ export class ResidentStore {
   /** One paid hour on a lease counts toward the listing only when the payer is the listed wallet. */
   countTick(leaseId: string, payer: string | undefined): void {
     if (payer === undefined) return;
-    this.withLock(() => {
+    this.withLock('countTick', () => {
       const map = this.load();
-      const l = [...map.values()].find((x) => x.leaseId === leaseId);
+      const matches = [...map.values()].filter((x) => x.leaseId === leaseId);
+      // Duplicate listings for one lease (corrupt/legacy file): crediting the
+      // first match would pay an arbitrary home, so credit none, observably.
+      if (matches.length > 1) {
+        console.warn(`residents: countTick: ${matches.length} listings share lease ${leaseId}, crediting none`);
+        return;
+      }
+      const l = matches[0];
       if (!l || l.wallet !== payer.toLowerCase()) return;
       l.selfPaidHours += 1;
       this.save(map);
@@ -305,7 +329,7 @@ export class ResidentStore {
    *  relisting — under a newer lease, or the same lease with a new web/wallet —
    *  between the card fetch and the stamp never inherits the old verdict. */
   cardOkIfLease(homeId: string, leaseId: string, at: number, identity?: ListingIdentity): boolean {
-    return this.withLock(() => {
+    return this.withLock('cardOkIfLease', () => {
       const map = this.load();
       const l = map.get(homeId);
       if (!sameListing(l, leaseId, identity)) return false;
@@ -321,7 +345,7 @@ export class ResidentStore {
    *  the run-of-failures start for that listing, or undefined when the entry is gone,
    *  now belongs to another lease, or was relisted under the same lease. */
   cardFailedIfLease(homeId: string, leaseId: string, at: number, identity?: ListingIdentity): number | undefined {
-    return this.withLock(() => {
+    return this.withLock('cardFailedIfLease', () => {
       const map = this.load();
       const l = map.get(homeId);
       if (!sameListing(l, leaseId, identity)) return undefined;
