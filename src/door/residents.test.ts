@@ -1,4 +1,6 @@
 import { test } from 'node:test';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -679,6 +681,41 @@ test('a lock that cannot be opened for a non-EEXIST reason degrades instead of t
   } finally {
     chmodSync(dir, 0o700);
   }
+});
+
+test('a lock token write that throws leaves no lock file behind', (t) => {
+  if (process.platform === 'win32') return t.skip('ulimit is POSIX-only');
+  const dir = mkdtempSync(join(tmpdir(), 'reslock-'));
+  const file = join(dir, RESIDENTS_FILE);
+  const lock = file + '.lock';
+  // A zero file-size limit makes the token writeFileSync throw (EFBIG)
+  // after openSync(lock, 'wx') has created the lock: the orphaned empty
+  // lock must be unlinked by its creator, not left to stall every later
+  // mutator to the deadline until the stale bound. The save inside the
+  // mutator fails under the same limit, so the child swallows that and
+  // reports only whether the lock survived.
+  const script = `
+    import { existsSync } from 'node:fs';
+    import { ResidentStore } from ${JSON.stringify(new URL('./residents.ts', import.meta.url).href)};
+    const file = process.env.RESIDENTS_LOCK_TEST_FILE;
+    try {
+      new ResidentStore(file).put({
+        homeId: '0000000000000001', leaseId: 'lease-1',
+        web: 'https://h0000000000000001.example.test', category: 'inference',
+        wallet: '0x' + 'ab'.repeat(20), listedAt: 1, selfPaidHours: 0,
+      });
+    } catch { /* the save also hits the file-size limit */ }
+    console.log(existsSync(file + '.lock') ? 'lock-left' : 'no-lock');
+  `;
+  const child = spawnSync('sh', ['-c', 'ulimit -f 0; exec "$@"', 'sh',
+    process.execPath, '--import', 'tsx', '--input-type=module', '-e', script], {
+    cwd: fileURLToPath(new URL('../../', import.meta.url)),
+    env: { ...process.env, RESIDENTS_LOCK_TEST_FILE: file },
+    encoding: 'utf8', timeout: 30_000,
+  });
+  assert.equal(child.status, 0, child.stderr);
+  assert.match(child.stdout, /no-lock/);
+  assert.equal(existsSync(lock), false);
 });
 
 test('put refuses a non-string wallet instead of persisting it coerced', () => {

@@ -142,7 +142,11 @@ export class ResidentStore {
           writeFileSync(fd, token);
           acquired = true;
         } catch (e) {
-          // Partial lock left behind; the stale bound cleans it up.
+          // The lock file is provably ours — openSync 'wx' just created
+          // it and no successor can own that inode yet — so unlink it
+          // here instead of leaving an empty/partial orphan that stalls
+          // every later mutator to the deadline until the stale bound.
+          try { unlinkSync(lock); } catch { /* stale bound is the backstop */ }
           console.warn(`residents: lock token write failed (${(e as NodeJS.ErrnoException).code ?? e}), running unlocked`);
         } finally {
           closeSync(fd);
@@ -196,11 +200,10 @@ export class ResidentStore {
     } finally {
       if (acquired) {
         try {
-          // Unlink only a lock that is still exactly ours. Anything else —
-          // empty, a prefix left by a token write that threw midway, or a
-          // successor's token — is left alone; the stale bound cleans an
-          // orphaned partial lock up, and a successor's lock is never ours
-          // to delete.
+          // Unlink only a lock that is still exactly ours. Anything else
+          // (a successor's token, or an empty file a crashed holder left)
+          // is left alone; the stale bound cleans an orphan up, and a
+          // successor's lock is never ours to delete.
           if (readFileSync(lock, 'utf8') === token) unlinkSync(lock);
         } catch { /* already broken as stale, or a successor's lock now */ }
       }
