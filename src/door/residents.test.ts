@@ -575,6 +575,28 @@ test('a cosmetic web variant on relist keeps the card failure clock and generati
   assert.equal(store.get(entry(1).homeId)!.generation, generation);
 });
 
+test('a respelled relist during the card fetch still receives the verdict, and a query variant is a new listing', async () => {
+  const store = new ResidentStore();
+  store.put(entry(1, { cardFailingSince: NOW - CARD_GRACE_MS }));
+  // Same origin, respelled during the failing fetch: put keeps the
+  // generation, so the identity snapshot this pass checked must still match
+  // the stored entry — otherwise the expired failure clock's takedown
+  // silently no-ops on the very refresh the kept token exists to survive.
+  const fetchCard = async () => { store.put(entry(1, { web: 'HTTPS://H0000000000000001.EXAMPLE.TEST/' })); throw new Error('down'); };
+  await pass(store, { fetchCard }).run();
+  assert.equal(store.get(entry(1).homeId), undefined);
+  // A query variant can serve a different card, so it is a different web:
+  // no failure-clock or generation carry-over, and a verdict bound to the
+  // earlier snapshot does not stamp it.
+  const q = new ResidentStore();
+  q.put(entry(1, { web: entry(1).web + '/card?a', cardFailingSince: NOW }));
+  const snapshot = q.get(entry(1).homeId)!;
+  q.put(entry(1, { web: entry(1).web + '/card?b' }));
+  assert.equal(q.get(entry(1).homeId)!.cardFailingSince, undefined);
+  assert.notEqual(q.get(entry(1).homeId)!.generation, snapshot.generation);
+  assert.equal(q.cardOkIfLease(entry(1).homeId, 'lease-1', NOW, snapshot), false);
+});
+
 test('cardFailedIfLease keeps a failure start that is ahead of the verdict time', () => {
   const store = new ResidentStore();
   store.put(entry(1, { cardFailingSince: NOW + HOUR }));

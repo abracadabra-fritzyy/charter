@@ -64,18 +64,26 @@ export interface ResidentListing {
  * file, then rename), so another process sees the current state. With no path it is memory only (tests).
  */
 /**
- * The web origin spelled canonically for identity comparison: scheme and
- * host case-folded (URL parsing does both) and trailing slashes dropped, so
- * a relist that only respells the same origin (`HTTPS://H….EXAMPLE.TEST/`)
- * is the same card, not a new listing with a fresh failure clock. The path
- * keeps its case (paths are case-sensitive); an unparseable stored value
- * falls back to a case-folded, slash-trimmed spelling.
+ * The web spelled canonically for identity comparison — the one definition
+ * both `put`'s same-card carry-over and `sameListing`'s verdict binding use,
+ * so the two can never disagree on what the same web is. Scheme and host are
+ * case-folded (URL parsing does both) and trailing slashes dropped, so a
+ * relist that only respells the same origin (`HTTPS://H….EXAMPLE.TEST/`) is
+ * the same card, not a new listing with a fresh failure clock — and a check
+ * snapshot taken before that respelled relist still matches it, so the
+ * verdict the kept generation token exists to preserve actually lands. The
+ * path keeps its case (paths are case-sensitive), and userinfo, query and
+ * fragment are kept, not dropped: `…/card?a` and `…/card?b` can serve
+ * different cards, so they are different webs, with no clock/generation
+ * carry-over between them. An unparseable stored value falls back to a
+ * case-folded, slash-trimmed spelling.
  */
 function canonicalWeb(web: unknown): string {
   if (typeof web !== 'string') return String(web);
   try {
     const u = new URL(web);
-    return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '')}`;
+    const userinfo = u.username ? `${u.username}${u.password ? `:${u.password}` : ''}@` : '';
+    return `${u.protocol}//${userinfo}${u.host}${u.pathname.replace(/\/+$/, '')}${u.search}${u.hash}`;
   } catch {
     return web.replace(/\/+$/, '').toLowerCase();
   }
@@ -86,7 +94,7 @@ function sameListing(l: ResidentListing | undefined, leaseId: string, identity?:
   if (!identity) return true;
   // String() so a legacy/corrupt entry with a non-string wallet compares
   // (and, by its own leaseId, can still be taken down) instead of throwing.
-  return l.web === identity.web && String(l.wallet).toLowerCase() === String(identity.wallet).toLowerCase() && l.category === identity.category && l.listedAt === identity.listedAt && l.generation === identity.generation;
+  return canonicalWeb(l.web) === canonicalWeb(identity.web) && String(l.wallet).toLowerCase() === String(identity.wallet).toLowerCase() && l.category === identity.category && l.listedAt === identity.listedAt && l.generation === identity.generation;
 }
 
 export class ResidentStore {
