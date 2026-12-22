@@ -63,6 +63,24 @@ export interface ResidentListing {
  * The listed homes, by home id. A file in the door's data dir, read on every use and written whole (temp
  * file, then rename), so another process sees the current state. With no path it is memory only (tests).
  */
+/**
+ * The web origin spelled canonically for identity comparison: scheme and
+ * host case-folded (URL parsing does both) and trailing slashes dropped, so
+ * a relist that only respells the same origin (`HTTPS://H….EXAMPLE.TEST/`)
+ * is the same card, not a new listing with a fresh failure clock. The path
+ * keeps its case (paths are case-sensitive); an unparseable stored value
+ * falls back to a case-folded, slash-trimmed spelling.
+ */
+function canonicalWeb(web: unknown): string {
+  if (typeof web !== 'string') return String(web);
+  try {
+    const u = new URL(web);
+    return `${u.protocol}//${u.host}${u.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return web.replace(/\/+$/, '').toLowerCase();
+  }
+}
+
 function sameListing(l: ResidentListing | undefined, leaseId: string, identity?: ListingIdentity): l is ResidentListing {
   if (!l || l.leaseId !== leaseId) return false;
   if (!identity) return true;
@@ -272,7 +290,7 @@ export class ResidentStore {
       // Card state carries over only within the same lease and category:
       // a relist under a different lease (or category) is a new listing and
       // must not inherit the previous listing's failure clock.
-      const sameCard = prev !== undefined && prev.leaseId === l.leaseId && prev.category === l.category && prev.web === l.web && String(prev.wallet).toLowerCase() === l.wallet.toLowerCase();
+      const sameCard = prev !== undefined && prev.leaseId === l.leaseId && prev.category === l.category && canonicalWeb(prev.web) === canonicalWeb(l.web) && String(prev.wallet).toLowerCase() === l.wallet.toLowerCase();
       // Restamp the generation only when the listing identity actually
       // changes (or there is no stored entry): an identical re-put is the
       // same listing, and restamping would make an in-flight check's

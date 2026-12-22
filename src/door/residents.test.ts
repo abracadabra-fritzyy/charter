@@ -564,6 +564,17 @@ test('a relist to a new web or wallet starts a fresh card failure clock', () => 
   assert.equal(store.get(entry(1).homeId)!.cardFailingSince, undefined);
 });
 
+test('a cosmetic web variant on relist keeps the card failure clock and generation', () => {
+  const store = new ResidentStore();
+  store.put(entry(1, { cardFailingSince: NOW }));
+  const generation = store.get(entry(1).homeId)!.generation;
+  // Same origin, respelled: scheme/host case and a trailing slash must not
+  // reset the 24h clock or restamp the generation.
+  store.put(entry(1, { web: 'HTTPS://H0000000000000001.EXAMPLE.TEST/' }));
+  assert.equal(store.get(entry(1).homeId)!.cardFailingSince, NOW);
+  assert.equal(store.get(entry(1).homeId)!.generation, generation);
+});
+
 test('cardFailedIfLease keeps a failure start that is ahead of the verdict time', () => {
   const store = new ResidentStore();
   store.put(entry(1, { cardFailingSince: NOW + HOUR }));

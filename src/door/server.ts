@@ -1709,11 +1709,19 @@ export function doorApp(deps: DoorDeps): express.Express {
       // `removed: true` necessarily tells this lease's holder its own
       // listing existed — intentional, it is the lease's own state.
       // `removed` distinguishes "this lease unlisted its own listing" from
-      // "this lease had no listing to remove"; `listed: false` keeps its
-      // lease-scoped meaning. `removed: false` deliberately does not say
-      // whether the home is listed under another lease or not listed at
-      // all, so clients must not read it as "the home is unlisted".
-      res.json({ listed: false, removed });
+      // "this lease had no listing to remove"; `listed: false` and
+      // `thisLeaseListed: false` are lease-scoped: they say this lease has
+      // no listing, nothing about the home. `removed: false` deliberately
+      // does not say whether the home is listed under another lease or not
+      // listed at all, so clients must not read it as "the home is
+      // unlisted". Availability trade-off, stated here at the route: the
+      // store lockfile is best-effort — past its short deadline (or on
+      // lock-setup failure) the mutator runs unlocked with a console.warn
+      // rather than failing the unlist, so under contention a stale-lease
+      // DELETE can still race a fresh listing's write; that window is the
+      // accepted price of never making unlisting impossible (see
+      // removeIfLease/withLock in residents.ts).
+      res.json({ listed: false, thisLeaseListed: false, removed });
     });
 
     app.get('/v1/residents', (req, res) => {
