@@ -820,17 +820,22 @@ test('countTick credits no home when duplicate listings share one lease', () => 
   assert.ok(warns.some((w) => w.includes('countTick')), 'duplicate-lease refusal is observable');
 });
 
-test('stale-lock asides older than the stale bound are swept, fresh ones kept', () => {
+test('stale-lock asides are swept by rename time, not mtime: a just-renamed aside carrying the stale lock\'s old mtime is kept', () => {
   const dir = mkdtempSync(join(tmpdir(), 'reslock-'));
   const file = join(dir, RESIDENTS_FILE);
   const lock = file + '.lock';
-  const oldAside = `${lock}.stale-oldtoken`;
-  const freshAside = `${lock}.stale-freshtoken`;
+  // Renamed aside long ago but with a fresh mtime: sweepable by rename time.
+  const oldAside = `${lock}.stale-${Date.now() - 60_000}-oldtoken`;
+  // Just renamed aside whose mtime is the stale lock's (rename preserves
+  // mtime, and a stale lock is older than the bound by definition): a live
+  // breaker may still be verifying it, so the sweep must keep it despite
+  // the old mtime.
+  const freshAside = `${lock}.stale-${Date.now()}-freshtoken`;
   writeFileSync(oldAside, 'x');
-  const old = new Date(Date.now() - 60_000);
-  utimesSync(oldAside, old, old);
   writeFileSync(freshAside, 'x');
+  const old = new Date(Date.now() - 60_000);
+  utimesSync(freshAside, old, old);
   new ResidentStore(file).put(entry(1));
-  assert.equal(existsSync(oldAside), false, 'old aside swept');
-  assert.equal(existsSync(freshAside), true, 'fresh aside (a breaker may still hold it) kept');
+  assert.equal(existsSync(oldAside), false, 'aside renamed aside past the stale bound swept');
+  assert.equal(existsSync(freshAside), true, 'just-renamed aside kept even though its mtime is the stale lock\'s');
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { DoorLease } from './ledger.js';
 import { safeFetch } from './safe-fetch.js';
@@ -217,9 +217,20 @@ export class ResidentStore {
             // moved: if the stale holder released and a successor took the
             // lock since the stat above, the renamed file carries the
             // successor's token/mtime and is linked back, not deleted.
-            const aside = `${lock}.stale-${token}`;
+            // The aside carries its rename time in its name and is stamped
+            // with it below: rename preserves the stale lock's mtime, so an
+            // mtime-aged sweep would see a just-created aside as already
+            // older than the stale bound and could unlink it while this
+            // breaker is still verifying (in the successor case deleting
+            // the successor's lock outright). Age asides by rename time.
+            const aside = `${lock}.stale-${Date.now()}-${token}`;
             renameSync(lock, aside);
-            if (statSync(aside).mtimeMs === seen.mtimeMs && readFileSync(aside, 'utf8') === staleToken) {
+            // Capture the moved file's mtime for the identity check before
+            // stamping the aside with its own creation time, so a sweeper
+            // ageing by mtime also leaves a live breaker's aside alone.
+            const asideMtimeMs = statSync(aside).mtimeMs;
+            try { const now = new Date(); utimesSync(aside, now, now); } catch { /* the rename-time name still protects it */ }
+            if (asideMtimeMs === seen.mtimeMs && readFileSync(aside, 'utf8') === staleToken) {
               unlinkSync(aside);
               brokeStale = true;
               console.warn('residents: broke a stale lockfile');
@@ -243,9 +254,14 @@ export class ResidentStore {
     }
     if (acquired) {
       // Sweep stale-break asides a breaker could not unlink (crash between
-      // rename and unlink, unlink failure): only ones older than the stale
-      // bound, so an aside a live breaker is still verifying is never
-      // touched. Best-effort like the rest of the lock.
+      // rename and unlink, unlink failure): only ones renamed aside longer
+      // ago than the stale bound, so an aside a live breaker is still
+      // verifying is never touched. Age is the rename time stamped in the
+      // aside's name, never its mtime — rename preserves the stale lock's
+      // mtime, which is older than the bound by definition, so an
+      // mtime-aged sweep could delete a live breaker's aside (and, in the
+      // successor case, the successor's lock with it). Asides named before
+      // the stamp existed fall back to mtime. Best-effort like the rest.
       try {
         // Throttled: a directory scan on every mutator is wasteful;
         // asides only become sweepable after the stale bound anyway.
@@ -255,7 +271,11 @@ export class ResidentStore {
         for (const name of readdirSync(dirname(lock))) {
           if (!name.startsWith(prefix)) continue;
           const aside = join(dirname(lock), name);
-          try { if (Date.now() - statSync(aside).mtimeMs > 10_000) unlinkSync(aside); } catch { /* raced away */ }
+          const stamp = /^(\d+)-/.exec(name.slice(prefix.length));
+          try {
+            const renamedAt = stamp ? Number(stamp[1]) : statSync(aside).mtimeMs;
+            if (Date.now() - renamedAt > 10_000) unlinkSync(aside);
+          } catch { /* raced away */ }
         }
       } catch { /* sweep is housekeeping, never a mutator failure */ }
     }
