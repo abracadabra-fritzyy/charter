@@ -256,7 +256,13 @@ export class ResidentStore {
       // changes (or there is no stored entry): an identical re-put is the
       // same listing, and restamping would make an in-flight check's
       // identity snapshot silently stop matching, so its verdict — stamp
-      // or takedown — would no-op on a routine refresh.
+      // or takedown — would no-op on a routine refresh. Counters and card
+      // fields (selfPaidHours, cardSeenAt, cardFailingSince) are not part
+      // of the identity: the listing route constructs the entry itself —
+      // selfPaidHours carried from the stored entry or 0, cardSeenAt the
+      // route's own clock, cardFailingSince never supplied — so a caller
+      // cannot rewrite them through the route, and a check stamps them
+      // itself, so binding a verdict to them would break the stamp.
       const sameIdentity = sameCard && prev?.listedAt === l.listedAt;
       map.set(l.homeId, {
         ...l,
@@ -286,7 +292,13 @@ export class ResidentStore {
    *  load-compare-delete under the store lockfile. Cross-process atomicity is
    *  best-effort, not absolute: the lockfile serialises the normal case, but
    *  past its short deadline a mutator degrades to running unlocked (see
-   *  withLock), so a contended or orphaned lock can still race. Within that
+   *  withLock), so a contended or orphaned lock can still race. That
+   *  degrade is deliberate for the DELETE route too, not an oversight:
+   *  failing closed (503) there was considered and rejected because the
+   *  same degrade covers lock-setup failure (permissions, read-only dir),
+   *  where a 503 would make unlisting permanently impossible instead of
+   *  merely racy, and the race needs a relist inside the load-save window
+   *  of a lock already contended past 500 ms. Within that
    *  bound, a relisting under a newer
    *  lease cannot be taken down by the older lease, and no concurrent writer's
    *  update (this home's or an unrelated home's) is lost between load and save.
@@ -349,10 +361,17 @@ export class ResidentStore {
       const map = this.load();
       const l = map.get(homeId);
       if (!sameListing(l, leaseId, identity)) return undefined;
-      // A stored start ahead of `at` (clock skew) is kept as-is rather than
-      // silently rewritten to `at`: the grace is measured from the stored
-      // start, so a skewed start delays takedown instead of masking skew.
-      if (l.cardFailingSince === undefined) {
+      // A stored start modestly ahead of `at` (clock skew) is kept as-is
+      // rather than silently rewritten to `at`: the grace is measured from
+      // the stored start, so a skewed start delays takedown instead of
+      // masking skew. But a start implausibly far ahead — beyond the grace
+      // window itself, or not a finite number at all (corrupt persisted
+      // entry) — would disable takedown for that whole span, so it is
+      // clamped back to the verdict time: the failure run restarts at `at`
+      // and the listing is taken down one grace window later if the card
+      // keeps failing. Two-sided, like the stale-lock mtime bound.
+      const stored = l.cardFailingSince;
+      if (stored === undefined || !Number.isFinite(stored) || stored > at + CARD_GRACE_MS) {
         l.cardFailingSince = at;
         this.save(map);
       }

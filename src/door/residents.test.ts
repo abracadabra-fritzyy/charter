@@ -382,6 +382,11 @@ test('put keeps the generation on an identical re-put and restamps it when the i
   const snapshot = store.get(entry(1).homeId)!;
   store.put(entry(1));
   assert.equal(store.get(entry(1).homeId)?.generation, first);
+  // Counters/card fields are not identity: a routine refresh carrying a
+  // new selfPaidHours/cardSeenAt (the route constructs both itself, a
+  // caller cannot supply them) is still the same listing.
+  store.put(entry(1, { selfPaidHours: 99, cardSeenAt: NOW }));
+  assert.equal(store.get(entry(1).homeId)?.generation, first);
   assert.equal(store.cardOkIfLease(entry(1).homeId, 'lease-1', NOW, snapshot), true);
   assert.equal(store.get(entry(1).homeId)?.cardSeenAt, NOW);
   // Any identity change is a new listing with a fresh generation.
@@ -556,6 +561,18 @@ test('cardFailedIfLease keeps a failure start that is ahead of the verdict time'
   // Clock skew is not masked by rewriting the start to the verdict time.
   assert.equal(store.cardFailedIfLease(entry(1).homeId, 'lease-1', NOW), NOW + HOUR);
   assert.equal(store.get(entry(1).homeId)!.cardFailingSince, NOW + HOUR);
+  // Exactly one grace window ahead is still skew, and is kept.
+  store.put(entry(1, { cardFailingSince: NOW + CARD_GRACE_MS }));
+  assert.equal(store.cardFailedIfLease(entry(1).homeId, 'lease-1', NOW), NOW + CARD_GRACE_MS);
+});
+
+test('cardFailedIfLease clamps a failure start implausibly far in the future', () => {
+  const store = new ResidentStore();
+  // A corrupt/skewed start a year ahead must not disable takedown for a
+  // year: the failure run restarts at the verdict time.
+  store.put(entry(1, { cardFailingSince: NOW + 365 * 24 * HOUR }));
+  assert.equal(store.cardFailedIfLease(entry(1).homeId, 'lease-1', NOW), NOW);
+  assert.equal(store.get(entry(1).homeId)!.cardFailingSince, NOW);
 });
 
 test('a relist under a different lease or category starts a fresh card failure clock', () => {
