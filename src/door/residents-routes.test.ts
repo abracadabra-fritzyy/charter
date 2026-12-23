@@ -278,16 +278,20 @@ test('DELETE unlists, and answers 200 whether or not it was listed', async () =>
 test('DELETE from another lease of the same home leaves the listing lease\'s entry in place', async () => {
   await withDoor({}, async (d) => {
     const id = await d.home();
-    assert.equal((await d.list(id)).status, 201);
-    // The same home under a second lease (same ssh key, another payer): its lease id is a
-    // capability for that lease only, not for the listing the first lease made.
-    const other = await d.home(1, OTHER);
+    // The first lease ends, and the same home is rented again under a successor lease
+    // (same ssh key): the successor makes the listing. The old lease id is a capability
+    // for that lease only, not for the listing the successor made. (Renting the successor
+    // while the first lease is still active is refused home_in_use on current main, so the
+    // fixture ends the first lease first, through the ledger's normal stop.)
+    d.ledger.stop(id);
+    const other = await d.home();
     assert.notEqual(other, id);
-    const r = await fetch(d.base + `/v1/leases/${other}/listing`, { method: 'DELETE' });
+    assert.equal((await d.list(other)).status, 201);
+    const r = await fetch(d.base + `/v1/leases/${id}/listing`, { method: 'DELETE' });
     assert.equal(r.status, 200);
     assert.deepEqual(await r.json(), { listed: false, thisLeaseListed: false, removed: false });
     assert.equal(d.store.all().length, 1);
-    assert.equal(d.store.get(HOME)!.leaseId, id);
+    assert.equal(d.store.get(HOME)!.leaseId, other);
     // A lease with no home at all (a plain job) likewise leaves it in place.
     const j = await d.post('/v1/rent', { offerId: `${OFFER.hostId}:${OFFER.id}`, urls: ['https://example.com/a'] });
     assert.equal(j.status, 200);
@@ -296,9 +300,9 @@ test('DELETE from another lease of the same home leaves the listing lease\'s ent
     assert.equal(rj.status, 200);
     assert.deepEqual(await rj.json(), { listed: false, thisLeaseListed: false, removed: false });
     assert.equal(d.store.all().length, 1);
-    assert.equal(d.store.get(HOME)!.leaseId, id);
+    assert.equal(d.store.get(HOME)!.leaseId, other);
     // The listing lease itself still unlists.
-    assert.equal((await fetch(d.base + `/v1/leases/${id}/listing`, { method: 'DELETE' })).status, 200);
+    assert.equal((await fetch(d.base + `/v1/leases/${other}/listing`, { method: 'DELETE' })).status, 200);
     assert.equal(d.store.all().length, 0);
   });
 });
