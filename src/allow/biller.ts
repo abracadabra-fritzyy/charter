@@ -49,6 +49,15 @@ const isCount = (x: unknown): x is number => typeof x === 'number' && Number.isS
 const errText = (e: unknown): string => String((e as Error)?.message ?? e).slice(0, 300);
 const errOf = (a: Answer): string => (isObj(a.body) && typeof a.body.error === 'string' ? a.body.error.slice(0, 64) : 'no error field');
 const short = (id: string): string => id.slice(0, 8);
+/**
+ * The send time an in-flight record is judged by. A missing, non-finite, non-positive or future `at`
+ * (a legacy record, clock skew, or a hand-edited state file) is stamped with the time it is first seen:
+ * judged as written it would either wedge the allowance past any give-up (future) or book a possibly
+ * landing send as spent at once (missing/invalid on the open path). Clamping bounds the wait to
+ * IN_FLIGHT_GIVE_UP_MS from first sight, symmetrically for tick and re-open.
+ */
+const saneAt = (at: number | undefined, now: number): number =>
+  typeof at === 'number' && Number.isFinite(at) && at > 0 && at <= now ? at : now;
 
 /** A tick price the biller will pay: a decimal string, more than 0, at most MAX_TICK_MICRO. */
 export function billablePrice(x: unknown): bigint | undefined {
@@ -217,7 +226,13 @@ class One {
     }
     const stopping = this.a.state === 'stopping';
     // An end is pending: a send whose answer was lost and cannot be read back is given up rather than holding
-    // the end up (a dead host or an exhausted read budget would otherwise wedge the stop for good).
+    // the end up (a dead host or an exhausted read budget would otherwise wedge the stop for good). The same
+    // trade-off applies when it can be read back but is not counted yet: it is booked as spent and the end
+    // proceeds, so a send that lands afterwards is not reconciled into hoursPaid/leaseId — the person bears
+    // at most that one tick, and the end/refund math is never held hostage to a send that may never land.
+    // While no end is pending the block is allowance-wide, not send-only: pull, price and ending handling
+    // all read the same credit/lease state the in-flight send may still change, so acting on any of them
+    // before the send settles risks booking against a state that is about to move.
     const endPending = this.e.ending !== undefined || stopping || this.d.stops.has(this.id) || st.isRevoked || st.isExpired;
     const tick = this.e.tickInFlight;
     if ((await this.settleTick(endPending)) && tick) {
@@ -381,15 +396,17 @@ class One {
    * read is unqueued while the tick went through the door's per-host queue, so a lease that reads as not yet
    * counted may still count it: while the tick is young the record is kept and nothing more is sent for this
    * allowance, and only after IN_FLIGHT_GIVE_UP_MS (or when an end is pending) is it booked as spent, as an
-   * unreadable lease's is. A record without `at` (written before the field existed) is stamped with the time
-   * it is first seen, so it gets the give-up age from then instead of waiting forever. True when a young tick is
+   * unreadable lease's is. A record whose `at` is missing or implausible (legacy, clock skew, hand-edited
+   * state) is stamped with the time it is first seen, so it gets the give-up age from then instead of
+   * waiting forever or being booked at once. True when a young tick is
    * still waiting to be counted.
    */
   private async settleTick(endPending: boolean): Promise<boolean> {
     const f = this.e.tickInFlight;
     if (!f) return false;
-    if (f.at === undefined) {
-      f.at = this.t;
+    const at = saneAt(f.at, this.t);
+    if (at !== f.at) {
+      f.at = at;
       this.save();
     }
     if (ID.test(f.leaseId)) {
@@ -412,7 +429,7 @@ class One {
         });
         return false;
       }
-      if (!endPending && (f.at === undefined || this.t - f.at < IN_FLIGHT_GIVE_UP_MS)) return true;
+      if (!endPending && this.t - at < IN_FLIGHT_GIVE_UP_MS) return true;
       this.spend(BigInt(f.micro));
       delete this.e.tickInFlight;
       this.save();
@@ -433,11 +450,17 @@ class One {
    * A home that still shows no paid lease may still get one: the re-open went through the door's per-host
    * queue while this read is unqueued. While it is young the record is kept and nothing more is sent for
    * this allowance, and only after IN_FLIGHT_GIVE_UP_MS (or when an end is pending) is it booked as spent, as
-   * an unreadable home's is. True when a young re-open is still waiting for its lease.
+   * an unreadable home's is. An implausible `at` is stamped on first sight, as a tick's is. True when a
+   * young re-open is still waiting for its lease.
    */
   private async settleOpen(endPending: boolean): Promise<boolean> {
     const f = this.e.openInFlight;
     if (!f) return false;
+    const at = saneAt(f.at, this.t);
+    if (at !== f.at) {
+      f.at = at;
+      this.save();
+    }
     let h: Home;
     let lease: Record<string, any> | undefined;
     try {
@@ -461,7 +484,7 @@ class One {
       });
       return false;
     }
-    if (!endPending && this.t - f.at < IN_FLIGHT_GIVE_UP_MS) return true;
+    if (!endPending && this.t - at < IN_FLIGHT_GIVE_UP_MS) return true;
     this.spend(BigInt(f.micro));
     delete this.e.openInFlight;
     this.save();

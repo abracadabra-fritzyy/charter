@@ -654,6 +654,33 @@ test('a tick in flight written without at is stamped on first sight instead of w
   assert.equal(r.credit(id), '7000');
 });
 
+test('a tick in flight with a future at is clamped to first sight instead of wedging the allowance', async () => {
+  const r = rig();
+  const { id, leaseId } = r.door.home();
+  // Clock skew or a hand-edited state file: judged as written, this record would stay young for a day.
+  r.state.entries[id] = { allowanceId: id, creditMicro: '21000', tickInFlight: { leaseId, index: 3, micro: '7000', at: T0 + 86_400_000 } };
+  await r.run();
+  assert.deepEqual(r.state.entries[id]?.tickInFlight, { leaseId, index: 3, micro: '7000', at: T0 });
+  assert.equal(r.credit(id), '21000');
+  assert.equal(r.door.pays.length, 0);
+  // The give-up age runs from the clamp, so an hour later it is booked as spent like any uncounted tick.
+  r.clock.t += IN_FLIGHT_GIVE_UP_MS + 1;
+  await r.run();
+  assert.equal(r.state.entries[id]?.tickInFlight, undefined);
+  assert.ok(r.problems.some((p) => p.key === 'tick' && /booked as spent/.test(p.msg)));
+});
+
+test('a young tick in flight on a readable lease is booked as spent when an end is pending', async () => {
+  const r = rig();
+  const { id, leaseId } = r.door.home({ state: 'stopping' });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '21000', tickInFlight: { leaseId, index: 3, micro: '7000', at: T0 - 60_000 } };
+  // The lease reads fine and has not counted the tick, but the end does not wait out the grace: the tick
+  // is booked as spent (a later landing is not reconciled) so the stop can finish.
+  await r.run();
+  assert.equal(r.state.entries[id]?.tickInFlight, undefined);
+  assert.ok(r.problems.some((p) => p.key === 'tick' && /booked as spent/.test(p.msg)));
+});
+
 test('spent_for_period when the permission has less than a tick left', async () => {
   const r = rig();
   const { id } = r.door.home();
@@ -824,6 +851,21 @@ test('a home that shows no paid lease yet for a young re-open in flight keeps th
   assert.equal(r.door.a(id).leaseId, newLease);
   assert.equal(r.door.a(id).hoursPaid, 1);
   assert.equal(r.door.pays.length, 0);
+});
+
+test('a re-open in flight with a future at is clamped to first sight, not kept young for a day', async () => {
+  const r = rig();
+  const { id, leaseId } = r.door.home({}, { state: 'closed' });
+  r.state.entries[id] = { allowanceId: id, creditMicro: '21000', openInFlight: { offerId: OFFER, prevLeaseId: leaseId, micro: '7000', at: T0 + 86_400_000 } };
+  await r.run();
+  assert.deepEqual(r.state.entries[id]?.openInFlight, { offerId: OFFER, prevLeaseId: leaseId, micro: '7000', at: T0 });
+  assert.equal(r.credit(id), '21000');
+  assert.equal(r.door.pays.length, 0);
+  assert.ok(r.problems.some((p) => p.key === 'open' && /no paid lease yet/.test(p.msg)));
+  r.clock.t += IN_FLIGHT_GIVE_UP_MS + 1;
+  await r.run();
+  assert.equal(r.state.entries[id]?.openInFlight, undefined);
+  assert.ok(r.problems.some((p) => p.key === 'open' && /booked as spent/.test(p.msg)));
 });
 
 test('a re-open in flight past the give-up age on a home that still shows no paid lease is booked as spent', async () => {
