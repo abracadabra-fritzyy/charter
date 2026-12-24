@@ -280,13 +280,23 @@ test('a maxPerDay stop leaves the cursor before the first unjudged post, so the 
   // Next day the counters reset; the two posts the cap abandoned are judged and sent.
   t.clock.now += 25 * HOUR;
   t.beat();
+  // The stub filters by sinceId like the real API (strictly newer), so an inclusive/exclusive cursor
+  // mistake re-judges 10/11 or drops 12/13 instead of passing silently.
   (t.deps.x as { search: unknown }).search = async (query: string, sinceId?: string) => {
     t.searches.push({ query, sinceId });
-    return { posts: [post({ id: '12', authorId: 'a2', authorHandle: 'u2', createdAt: t.clock.now - HOUR }), post({ id: '13', authorId: 'a3', authorHandle: 'u3', createdAt: t.clock.now - HOUR })], newestId: '13' };
+    const posts = many
+      .filter((p) => sinceId === undefined || BigInt(p.id) > BigInt(sinceId))
+      .map((p) => ({ ...p, createdAt: t.clock.now - HOUR }));
+    return { posts, newestId: posts.at(-1)?.id };
   };
   await leadsTick(t.deps);
   assert.deepEqual(t.searches.at(-1), { query: 'host my agent', sinceId: '11' });
   assert.equal(t.sent.length, 4);
+  // Exactly the four posts, once each, in order: no resend of 10/11, no drop of 12/13.
+  assert.deepEqual(
+    t.sent.map((m) => /x\.com\/i\/status\/(\d+)/.exec(m)?.[1]),
+    ['10', '11', '12', '13'],
+  );
   assert.equal(t.state.get().leads.cursors['host my agent'], '13');
 });
 
@@ -305,6 +315,70 @@ test('a spent Gemini budget stops the run', async () => {
   assert.equal(t.sent.length, 0);
   // The cap hit before any post was judged, so the cursor stays put and the page is read again.
   assert.equal(t.state.get().leads.cursors['host my agent'], undefined);
+});
+
+test('the cursor crosses a digit-length boundary (99 to 100) without moving backwards', async () => {
+  const page = ['99', '100', '101'].map((id, i) => post({ id, authorId: `b${i}`, authorHandle: `v${i}` }));
+  const t = setup({ results: { 'host my agent': { posts: page } }, files: filesWith({ ...LEADS, maxPerDay: 2 }) });
+  await leadsTick(t.deps);
+  assert.equal(t.sent.length, 2);
+  // Numeric order, not lexicographic: '100' is past '99', so the cursor stops there, not back at '99'.
+  assert.equal(t.state.get().leads.cursors['host my agent'], '100');
+  t.clock.now += 25 * HOUR;
+  t.beat();
+  (t.deps.x as { search: unknown }).search = async (query: string, sinceId?: string) => {
+    t.searches.push({ query, sinceId });
+    const posts = page
+      .filter((p) => sinceId === undefined || BigInt(p.id) > BigInt(sinceId))
+      .map((p) => ({ ...p, createdAt: t.clock.now - HOUR }));
+    return { posts, newestId: posts.at(-1)?.id };
+  };
+  await leadsTick(t.deps);
+  assert.deepEqual(t.searches.at(-1), { query: 'host my agent', sinceId: '100' });
+  assert.deepEqual(
+    t.sent.map((m) => /x\.com\/i\/status\/(\d+)/.exec(m)?.[1]),
+    ['99', '100', '101'],
+  );
+  assert.equal(t.state.get().leads.cursors['host my agent'], '101');
+});
+
+test('a Gemini cap hit after a sent lead leaves the cursor at that lead, not unset or newest', async () => {
+  const page = [
+    post({ id: '10', authorId: 'c0', authorHandle: 'w0', text: 'where do I host my agent? first' }),
+    post({ id: '11', authorId: 'c1', authorHandle: 'w1', text: 'where do I host my agent? second' }),
+    post({ id: '12', authorId: 'c2', authorHandle: 'w2', text: 'where do I host my agent? third' }),
+  ];
+  let capped = true;
+  const t = setup({
+    results: { 'host my agent': { posts: page } },
+    model: fakeModel({
+      lead: (prompt) => {
+        if (capped && prompt.includes('second')) throw new GeminiCapError();
+        return { lead: true };
+      },
+    }),
+  });
+  await leadsTick(t.deps);
+  assert.equal(t.sent.length, 1);
+  // The cap stopped the run mid-page: the cursor is at the last terminal outcome (10), so 11/12 are
+  // read again next run instead of being abandoned behind the page's newest id.
+  assert.equal(t.state.get().leads.cursors['host my agent'], '10');
+  capped = false;
+  t.clock.now += 7 * HOUR;
+  t.beat();
+  (t.deps.x as { search: unknown }).search = async (query: string, sinceId?: string) => {
+    t.searches.push({ query, sinceId });
+    const posts = page
+      .filter((p) => sinceId === undefined || BigInt(p.id) > BigInt(sinceId))
+      .map((p) => ({ ...p, createdAt: t.clock.now - HOUR }));
+    return { posts, newestId: posts.at(-1)?.id };
+  };
+  await leadsTick(t.deps);
+  assert.deepEqual(
+    t.sent.map((m) => /x\.com\/i\/status\/(\d+)/.exec(m)?.[1]),
+    ['10', '11', '12'],
+  );
+  assert.equal(t.state.get().leads.cursors['host my agent'], '12');
 });
 
 test('the day rollover resets the lead counters and keeps authors and cursors', async () => {
