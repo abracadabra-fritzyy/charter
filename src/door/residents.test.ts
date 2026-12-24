@@ -618,14 +618,15 @@ test('a fragment-only relist is the same card and keeps the failure clock', () =
   assert.equal(q.get(entry(1).homeId)!.cardFailingSince, undefined);
 });
 
-test('cardFailedIfLease clamps a failure start implausibly far in the past', () => {
+test('cardFailedIfLease keeps a failure start older than one grace window', () => {
   const store = new ResidentStore();
-  // A corrupt start far behind the verdict time is not 24 hours of observed
-  // failure: the run restarts at the verdict time instead of taking the
-  // listing down on the first observed failure.
-  store.put(entry(1, { cardFailingSince: NOW - 365 * 24 * HOUR }));
-  assert.equal(store.cardFailedIfLease(entry(1).homeId, 'lease-1', NOW), NOW);
-  assert.equal(store.get(entry(1).homeId)!.cardFailingSince, NOW);
+  // A start older than the grace window is kept, not reset to the verdict
+  // time: a card first seen failing, then seen failing again after door
+  // downtime longer than the grace window, has failed for the whole span
+  // and is taken down, instead of restarting its clock for another window.
+  store.put(entry(1, { cardFailingSince: NOW - CARD_GRACE_MS - HOUR }));
+  assert.equal(store.cardFailedIfLease(entry(1).homeId, 'lease-1', NOW), NOW - CARD_GRACE_MS - HOUR);
+  assert.equal(store.get(entry(1).homeId)!.cardFailingSince, NOW - CARD_GRACE_MS - HOUR);
   // Exactly one grace window old is the legitimate expiry and is kept.
   store.put(entry(1, { cardFailingSince: NOW - CARD_GRACE_MS }));
   assert.equal(store.cardFailedIfLease(entry(1).homeId, 'lease-1', NOW), NOW - CARD_GRACE_MS);

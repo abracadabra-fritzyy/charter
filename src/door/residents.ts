@@ -431,22 +431,22 @@ export class ResidentStore {
       const map = this.load();
       const l = map.get(homeId);
       if (!sameListing(l, leaseId, identity)) return undefined;
-      // A stored start modestly ahead of `at` (clock skew) is kept as-is
-      // rather than silently rewritten to `at`: the grace is measured from
-      // the stored start, so a skewed start delays takedown instead of
-      // masking skew. But a start implausibly far from `at` in either
-      // direction — beyond the grace window itself, or not a finite number
-      // at all (corrupt persisted entry) — is not a run of observed
-      // failures: far ahead it would disable takedown for that whole span,
-      // far behind it would take the listing down on the first observed
-      // failure without the grace window ever being observed. Either way
-      // it is clamped back to the verdict time: the failure run restarts
-      // at `at` and the listing is taken down one grace window later if
-      // the card keeps failing. Exactly one grace window old is the
-      // legitimate expiry and is kept. Two-sided, like the stale-lock
-      // mtime bound.
+      // A stored start in the past is kept as-is, however old: it is when
+      // this listing's card was first observed failing, and the grace is
+      // measured from it. Resetting a start older than one grace window
+      // to `at` would restart the clock instead of taking the listing
+      // down — a card first seen failing, then seen failing again after
+      // door downtime longer than the grace window, would survive
+      // another full window, and sparse checks could keep it listed
+      // forever. A start modestly ahead of `at` (clock skew) is likewise
+      // kept, delaying takedown instead of masking skew. Only a start
+      // implausibly far ahead — beyond the grace window itself, which
+      // would disable takedown for that whole span — or not a finite
+      // number at all (corrupt persisted entry) is clamped back to the
+      // verdict time: the failure run restarts at `at` and the listing
+      // is taken down one grace window later if the card keeps failing.
       const stored = l.cardFailingSince;
-      if (stored === undefined || !Number.isFinite(stored) || stored > at + CARD_GRACE_MS || stored < at - CARD_GRACE_MS) {
+      if (stored === undefined || !Number.isFinite(stored) || stored > at + CARD_GRACE_MS) {
         l.cardFailingSince = at;
         this.save(map);
       }
