@@ -277,7 +277,9 @@ test('DELETE unlists, and answers 200 whether or not it was listed', async () =>
 
 test('DELETE from another lease of the same home leaves the listing lease\'s entry in place', async () => {
   await withDoor({}, async (d) => {
-    const id = await d.home();
+    // Only the successor needs 24 paid hours to list; a 24-hour predecessor would
+    // exhaust the frozen clock's 30-tick limit before the successor is rented.
+    const id = await d.home(1);
     // The first lease ends, and the same home is rented again under a successor lease
     // (same ssh key): the successor makes the listing. The old lease id is a capability
     // for that lease only, not for the listing the successor made. (Renting the successor
