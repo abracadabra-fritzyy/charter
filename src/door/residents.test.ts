@@ -597,6 +597,40 @@ test('a respelled relist during the card fetch still receives the verdict, and a
   assert.equal(q.cardOkIfLease(entry(1).homeId, 'lease-1', NOW, snapshot), false);
 });
 
+test('a fragment-only relist is the same card and keeps the failure clock', () => {
+  const store = new ResidentStore();
+  store.put(entry(1, { web: entry(1).web + '/card#a', cardFailingSince: NOW }));
+  const snapshot = store.get(entry(1).homeId)!;
+  // The fragment is never sent to the server, so #a -> #b serves the same
+  // card: the clock and generation carry over, and a verdict bound to the
+  // earlier snapshot still stamps it.
+  store.put(entry(1, { web: entry(1).web + '/card#b' }));
+  assert.equal(store.get(entry(1).homeId)!.cardFailingSince, NOW);
+  assert.equal(store.get(entry(1).homeId)!.generation, snapshot.generation);
+  assert.equal(store.cardOkIfLease(entry(1).homeId, 'lease-1', NOW, snapshot), true);
+  // An unparseable stored web keeps its case (paths are case-sensitive)
+  // while still dropping the fragment.
+  const q = new ResidentStore();
+  q.put(entry(1, { web: 'not a url/Path#a', cardFailingSince: NOW }));
+  q.put(entry(1, { web: 'not a url/Path#b' }));
+  assert.equal(q.get(entry(1).homeId)!.cardFailingSince, NOW);
+  q.put(entry(1, { web: 'not a url/path#b' }));
+  assert.equal(q.get(entry(1).homeId)!.cardFailingSince, undefined);
+});
+
+test('cardFailedIfLease clamps a failure start implausibly far in the past', () => {
+  const store = new ResidentStore();
+  // A corrupt start far behind the verdict time is not 24 hours of observed
+  // failure: the run restarts at the verdict time instead of taking the
+  // listing down on the first observed failure.
+  store.put(entry(1, { cardFailingSince: NOW - 365 * 24 * HOUR }));
+  assert.equal(store.cardFailedIfLease(entry(1).homeId, 'lease-1', NOW), NOW);
+  assert.equal(store.get(entry(1).homeId)!.cardFailingSince, NOW);
+  // Exactly one grace window old is the legitimate expiry and is kept.
+  store.put(entry(1, { cardFailingSince: NOW - CARD_GRACE_MS }));
+  assert.equal(store.cardFailedIfLease(entry(1).homeId, 'lease-1', NOW), NOW - CARD_GRACE_MS);
+});
+
 test('cardFailedIfLease keeps a failure start that is ahead of the verdict time', () => {
   const store = new ResidentStore();
   store.put(entry(1, { cardFailingSince: NOW + HOUR }));

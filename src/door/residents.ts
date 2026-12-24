@@ -72,20 +72,23 @@ export interface ResidentListing {
  * the same card, not a new listing with a fresh failure clock — and a check
  * snapshot taken before that respelled relist still matches it, so the
  * verdict the kept generation token exists to preserve actually lands. The
- * path keeps its case (paths are case-sensitive), and userinfo, query and
- * fragment are kept, not dropped: `…/card?a` and `…/card?b` can serve
- * different cards, so they are different webs, with no clock/generation
- * carry-over between them. An unparseable stored value falls back to a
- * case-folded, slash-trimmed spelling.
+ * path keeps its case (paths are case-sensitive), and userinfo and query are
+ * kept, not dropped: `…/card?a` and `…/card?b` can serve different cards, so
+ * they are different webs, with no clock/generation carry-over between them.
+ * The fragment is dropped: it is never sent to the server, so `…/card#a` and
+ * `…/card#b` are the same served card and a fragment-only relist must not
+ * reset the failure clock. An unparseable stored value falls back to the
+ * same rules as far as they apply without parsing — fragment and trailing
+ * slashes dropped, case preserved, so a case-different path stays different.
  */
 function canonicalWeb(web: unknown): string {
   if (typeof web !== 'string') return String(web);
   try {
     const u = new URL(web);
     const userinfo = u.username ? `${u.username}${u.password ? `:${u.password}` : ''}@` : '';
-    return `${u.protocol}//${userinfo}${u.host}${u.pathname.replace(/\/+$/, '')}${u.search}${u.hash}`;
+    return `${u.protocol}//${userinfo}${u.host}${u.pathname.replace(/\/+$/, '')}${u.search}`;
   } catch {
-    return web.replace(/\/+$/, '').toLowerCase();
+    return web.split('#')[0]!.replace(/\/+$/, '');
   }
 }
 
@@ -431,14 +434,19 @@ export class ResidentStore {
       // A stored start modestly ahead of `at` (clock skew) is kept as-is
       // rather than silently rewritten to `at`: the grace is measured from
       // the stored start, so a skewed start delays takedown instead of
-      // masking skew. But a start implausibly far ahead — beyond the grace
-      // window itself, or not a finite number at all (corrupt persisted
-      // entry) — would disable takedown for that whole span, so it is
-      // clamped back to the verdict time: the failure run restarts at `at`
-      // and the listing is taken down one grace window later if the card
-      // keeps failing. Two-sided, like the stale-lock mtime bound.
+      // masking skew. But a start implausibly far from `at` in either
+      // direction — beyond the grace window itself, or not a finite number
+      // at all (corrupt persisted entry) — is not a run of observed
+      // failures: far ahead it would disable takedown for that whole span,
+      // far behind it would take the listing down on the first observed
+      // failure without the grace window ever being observed. Either way
+      // it is clamped back to the verdict time: the failure run restarts
+      // at `at` and the listing is taken down one grace window later if
+      // the card keeps failing. Exactly one grace window old is the
+      // legitimate expiry and is kept. Two-sided, like the stale-lock
+      // mtime bound.
       const stored = l.cardFailingSince;
-      if (stored === undefined || !Number.isFinite(stored) || stored > at + CARD_GRACE_MS) {
+      if (stored === undefined || !Number.isFinite(stored) || stored > at + CARD_GRACE_MS || stored < at - CARD_GRACE_MS) {
         l.cardFailingSince = at;
         this.save(map);
       }
