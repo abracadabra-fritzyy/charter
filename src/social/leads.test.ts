@@ -286,6 +286,9 @@ test('a maxPerDay stop leaves the cursor before the first unjudged post, so the 
     t.searches.push({ query, sinceId });
     const posts = many
       .filter((p) => sinceId === undefined || BigInt(p.id) > BigInt(sinceId))
+      // createdAt is refreshed so the resumed page is still inside the 24h age gate (pinned by the
+      // leadGate test): without it the gate would skip these as too old instead of sending them,
+      // which is a different invariant from the cursor one pinned here.
       .map((p) => ({ ...p, createdAt: t.clock.now - HOUR }));
     return { posts, newestId: posts.at(-1)?.id };
   };
@@ -330,6 +333,9 @@ test('the cursor crosses a digit-length boundary (99 to 100) without moving back
     t.searches.push({ query, sinceId });
     const posts = page
       .filter((p) => sinceId === undefined || BigInt(p.id) > BigInt(sinceId))
+      // createdAt is refreshed so the resumed page is still inside the 24h age gate (pinned by the
+      // leadGate test): without it the gate would skip these as too old instead of sending them,
+      // which is a different invariant from the cursor one pinned here.
       .map((p) => ({ ...p, createdAt: t.clock.now - HOUR }));
     return { posts, newestId: posts.at(-1)?.id };
   };
@@ -349,11 +355,15 @@ test('a Gemini cap hit after a sent lead leaves the cursor at that lead, not uns
     post({ id: '12', authorId: 'c2', authorHandle: 'w2', text: 'where do I host my agent? third' }),
   ];
   let capped = true;
+  let judgeCalls = 0;
   const t = setup({
     results: { 'host my agent': { posts: page } },
     model: fakeModel({
-      lead: (prompt) => {
-        if (capped && prompt.includes('second')) throw new GeminiCapError();
+      // Keyed off the judge call count (the second post judged), not prompt wording, so a prompt
+      // template change cannot silently move or lose the cap.
+      lead: () => {
+        judgeCalls += 1;
+        if (capped && judgeCalls === 2) throw new GeminiCapError();
         return { lead: true };
       },
     }),
@@ -370,6 +380,9 @@ test('a Gemini cap hit after a sent lead leaves the cursor at that lead, not uns
     t.searches.push({ query, sinceId });
     const posts = page
       .filter((p) => sinceId === undefined || BigInt(p.id) > BigInt(sinceId))
+      // createdAt is refreshed so the resumed page is still inside the 24h age gate (pinned by the
+      // leadGate test): without it the gate would skip these as too old instead of sending them,
+      // which is a different invariant from the cursor one pinned here.
       .map((p) => ({ ...p, createdAt: t.clock.now - HOUR }));
     return { posts, newestId: posts.at(-1)?.id };
   };
@@ -379,6 +392,39 @@ test('a Gemini cap hit after a sent lead leaves the cursor at that lead, not uns
     ['10', '11', '12'],
   );
   assert.equal(t.state.get().leads.cursors['host my agent'], '12');
+});
+
+test('a terminally skipped post advances the cursor even when the next post hits the Gemini cap', async () => {
+  const page = [
+    post({ id: '10', authorId: 'd0', authorHandle: 'blocked-one' }),
+    post({ id: '11', authorId: 'd1', authorHandle: 'w1' }),
+    post({ id: '12', authorId: 'd2', authorHandle: 'w2' }),
+  ];
+  const t = setup({
+    results: { 'host my agent': { posts: page } },
+    files: filesWith(LEADS, { blocklist: new Set(['blocked-one']) }),
+    model: fakeModel({ capOnLead: true }),
+  });
+  await leadsTick(t.deps);
+  assert.equal(t.sent.length, 0);
+  // Post 10 was skipped terminally (blocklisted) and post 11 was never judged (cap): the cursor sits
+  // at the skipped post, so it is not re-judged forever and 11/12 are read again next run.
+  assert.equal(t.state.get().leads.cursors['host my agent'], '10');
+});
+
+test('a maxPerDay stop on one query does not move another query cursor', async () => {
+  const q1 = [post({ id: '10', authorId: 'e0', authorHandle: 'x0' }), post({ id: '11', authorId: 'e1', authorHandle: 'x1' })];
+  const t = setup({
+    results: { q1: { posts: q1 }, q2: { posts: [post({ id: '50', authorId: 'e2', authorHandle: 'x2' })] } },
+    files: filesWith({ ...LEADS, queries: ['q1', 'q2'], maxPerDay: 1 }),
+  });
+  t.state.update((s) => void (s.leads.cursors['q2'] = '49'));
+  await leadsTick(t.deps);
+  assert.equal(t.sent.length, 1);
+  assert.equal(t.state.get().leads.cursors['q1'], '10');
+  // The stop is per-query state: q2 was never read and its cursor is exactly where it was.
+  assert.equal(t.state.get().leads.cursors['q2'], '49');
+  assert.deepEqual(t.searches.map((s) => s.query), ['q1']);
 });
 
 test('the day rollover resets the lead counters and keeps authors and cursors', async () => {
