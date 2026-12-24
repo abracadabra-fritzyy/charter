@@ -232,20 +232,28 @@ class One {
     // at most that one tick, and the end/refund math is never held hostage to a send that may never land.
     // While no end is pending the block is allowance-wide, not send-only: pull, price and ending handling
     // all read the same credit/lease state the in-flight send may still change, so acting on any of them
-    // before the send settles risks booking against a state that is about to move.
+    // before the send settles risks booking against a state that is about to move. An end that becomes
+    // pending meanwhile (revoked, expired, stopping, operator stop) is not held up by the block: it makes
+    // endPending true above, so the send is booked as spent and the end proceeds in the same cycle.
+    // The plain give-up path carries the mirror trade-off, stated plainly: after IN_FLIGHT_GIVE_UP_MS the
+    // tick is booked as spent and the cycle goes on to pay the tick still due; if the original send then
+    // lands late (a queue delay past the hour is this PR's premise), the lease counts that hour as well and
+    // no record is left to reconcile it, so the person bears at most that one tick twice. Waiting longer
+    // would only move the boundary, and never giving up would wedge the allowance on a send that may
+    // never land.
     const endPending = this.e.ending !== undefined || stopping || this.d.stops.has(this.id) || st.isRevoked || st.isExpired;
     const tick = this.e.tickInFlight;
     if ((await this.settleTick(endPending)) && tick) {
       return this.problem(
         'tick',
-        `allowance ${short(this.id)}: a tick of ${tick.micro} micro-USDC sent at ${new Date(tick.at ?? this.t).toISOString()} got no answer and the lease has not counted it yet; nothing more until it is, or until ${IN_FLIGHT_GIVE_UP_MS / 60_000} minutes pass`,
+        `allowance ${short(this.id)}: a tick of ${tick.micro} micro-USDC sent at ${new Date(tick.at ?? this.t).toISOString()} (or first seen then, for a legacy/skewed record whose send time was implausible) got no answer and the lease has not counted it yet; nothing more until it is, or until ${IN_FLIGHT_GIVE_UP_MS / 60_000} minutes pass`,
       );
     }
     const open = this.e.openInFlight;
     if ((await this.settleOpen(endPending)) && open) {
       return this.problem(
         'open',
-        `allowance ${short(this.id)}: a re-open of ${open.micro} micro-USDC sent at ${new Date(open.at).toISOString()} got no answer and the home has no paid lease yet; nothing more until it is, or until ${IN_FLIGHT_GIVE_UP_MS / 60_000} minutes pass`,
+        `allowance ${short(this.id)}: a re-open of ${open.micro} micro-USDC sent at ${new Date(open.at).toISOString()} (or first seen then, for a legacy/skewed record whose send time was implausible) got no answer and the home has no paid lease yet; nothing more until it is, or until ${IN_FLIGHT_GIVE_UP_MS / 60_000} minutes pass`,
       );
     }
     // An end already decided: finish it, and pay, open or pull nothing more.
@@ -440,8 +448,16 @@ class One {
       await this.post({ creditMicro: this.e.creditMicro });
       return false;
     }
+    // An unusable leaseId can never be read back, so the send can never be reconciled either: book it as
+    // spent with a problem entry, like every other give-up here, never silently dropped unbooked.
+    this.spend(BigInt(f.micro));
     delete this.e.tickInFlight;
     this.save();
+    this.problem(
+      'tick',
+      `allowance ${short(this.id)}: a tick of ${f.micro} micro-USDC got no answer and its record names no usable lease id, so it can never be checked; booked as spent`,
+    );
+    await this.post({ creditMicro: this.e.creditMicro });
     return false;
   }
 

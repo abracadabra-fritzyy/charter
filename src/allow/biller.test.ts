@@ -681,6 +681,33 @@ test('a young tick in flight on a readable lease is booked as spent when an end 
   assert.ok(r.problems.some((p) => p.key === 'tick' && /booked as spent/.test(p.msg)));
 });
 
+test('a tick in flight whose record names no usable lease id is booked as spent, not silently dropped', async () => {
+  const r = rig();
+  const { id } = r.door.home();
+  r.state.entries[id] = { allowanceId: id, creditMicro: '21000', tickInFlight: { leaseId: 'not-a-lease-id', index: 3, micro: '7000', at: T0 - 60_000 } };
+  await r.run();
+  assert.equal(r.state.entries[id]?.tickInFlight, undefined);
+  assert.ok(r.problems.some((p) => p.key === 'tick' && /no usable lease id/.test(p.msg) && /booked as spent/.test(p.msg)));
+  // Booked, so the credit drops by the tick before the cycle pays the tick still due.
+  assert.equal(r.door.tickPays().length, 1);
+  assert.equal(r.credit(id), '7000');
+});
+
+test('a revoked allowance with a young tick in flight still ends in the same cycle', async () => {
+  const r = rig();
+  const { id, leaseId } = r.door.home();
+  r.state.entries[id] = { allowanceId: id, creditMicro: '21000', tickInFlight: { leaseId, index: 3, micro: '7000', at: T0 - 60_000 } };
+  // The young-tick block is allowance-wide, but a revoke makes an end pending: the tick is booked as
+  // spent and the end finishes now instead of waiting out the give-up hour.
+  r.chain.revoked = true;
+  await r.run();
+  assert.equal(r.state.entries[id]?.tickInFlight, undefined);
+  assert.equal(r.door.stateOf(id), 'ended');
+  assert.equal(r.door.a(id).endReason, 'cancelled');
+  assert.deepEqual(r.chain.sends(), ['refund:' + ACCOUNT + ':14000']);
+  assert.equal(r.door.pays.length, 0);
+});
+
 test('spent_for_period when the permission has less than a tick left', async () => {
   const r = rig();
   const { id } = r.door.home();
