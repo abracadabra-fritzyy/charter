@@ -1687,7 +1687,10 @@ export function doorApp(deps: DoorDeps): express.Express {
       // Listing again from the same wallet keeps its count and start; a new wallet starts over.
       const prev = residents.store.get(homeId);
       const same = prev !== undefined && prev.wallet === wallet;
-      residents.store.put({ homeId, leaseId: id, web, category, wallet, listedAt: same ? prev.listedAt : now(), selfPaidHours: same ? prev.selfPaidHours : 0, cardSeenAt: now() });
+      // The card was just fetched and validated above, so this write
+      // explicitly marks a successful validation: put clears any old
+      // cardFailingSince instead of the verified listing inheriting it.
+      residents.store.put({ homeId, leaseId: id, web, category, wallet, listedAt: same ? prev.listedAt : now(), selfPaidHours: same ? prev.selfPaidHours : 0, cardSeenAt: now() }, { cardVerified: true });
       // An alert that fails, throws or rejects never fails the listing.
       const msg = `resident listed: ${web} (${category})`;
       void Promise.resolve()

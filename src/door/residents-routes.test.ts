@@ -9,7 +9,7 @@ import type { HostApi, OpenResult, TickResult } from '../tenant/host-api.js';
 import { HOURLY, listedRegistry } from '../tenant/test-host.js';
 import type { Lease, Micro, Offer } from '../types.js';
 import { DoorLedger } from './ledger.js';
-import { ResidentStore } from './residents.js';
+import { CARD_GRACE_MS, ResidentStore, checkResidents } from './residents.js';
 import { doorApp, type DoorDeps } from './server.js';
 import { homeIdOf, normalizeSshKeys } from '../jobs.js';
 
@@ -397,5 +397,34 @@ test('firstParty holds for a first-party listed wallet after another wallet pays
     assert.equal(await firstOf(d), false);
     assert.equal((await d.tick(id, 24, OTHER)).status, 200);
     assert.equal(await firstOf(d), true);
+  });
+});
+
+test('a verified card recovery starts a fresh grace window after the next failure', async () => {
+  await withDoor({}, async (d) => {
+    const id = await d.home();
+    assert.equal((await d.list(id)).status, 201);
+    const checkUnreachable = () => checkResidents({
+      store: d.store,
+      lease: (leaseId) => d.ledger.get(leaseId),
+      webOff: () => false,
+      fetchCard: async () => { throw new Error('card temporarily unavailable'); },
+      now: () => d.clock.t,
+    });
+    const firstFailure = d.clock.t;
+    await checkUnreachable();
+    assert.equal(d.store.get(HOME)?.cardFailingSince, firstFailure);
+
+    d.clock.t = firstFailure + CARD_GRACE_MS - 60_000;
+    d.state.paidThrough = d.clock.t + HOUR;
+    assert.equal((await d.list(id)).status, 201);
+    assert.equal(d.store.get(HOME)?.cardSeenAt, d.clock.t);
+    assert.equal(d.store.get(HOME)?.cardFailingSince, undefined, 'a verified re-list clears the old failure start');
+
+    d.clock.t = firstFailure + CARD_GRACE_MS;
+    await checkUnreachable();
+    const rows = await (await d.residents()).json() as unknown[];
+    assert.equal(rows.length, 1, 'one transient failure after verified recovery must not unlist the home');
+    assert.equal(d.store.get(HOME)?.cardFailingSince, d.clock.t);
   });
 });

@@ -308,7 +308,7 @@ export class ResidentStore {
     return this.all().find((l) => l.leaseId === leaseId);
   }
 
-  put(l: ResidentListing): void {
+  put(l: ResidentListing, opts?: { cardVerified?: boolean }): void {
     // A new listing's wallet must be a string; fail loudly instead of
     // persisting a coerced corrupt value. The listing route validates the
     // wallet as a string address before calling put, so this cannot turn a
@@ -332,13 +332,19 @@ export class ResidentStore {
       // selfPaidHours carried from the stored entry or 0, cardSeenAt the
       // route's own clock, cardFailingSince never supplied — so a caller
       // cannot rewrite them through the route, and a check stamps them
-      // itself, so binding a verdict to them would break the stamp.
+      // itself, so binding a verdict to them would break the stamp. The
+      // one explicit exception is opts.cardVerified: the listing route
+      // has just fetched and validated the card, so that successful
+      // revalidation ends any previous failure window instead of the
+      // fresh listing inheriting the old cardFailingSince and being
+      // taken down by one transient failure at the old deadline.
+      // Writes without a fresh verdict keep carrying the failure start.
       const sameIdentity = sameCard && prev?.listedAt === l.listedAt;
       map.set(l.homeId, {
         ...l,
         wallet: l.wallet.toLowerCase(),
         generation: sameIdentity ? prev?.generation : randomUUID(),
-        ...(sameCard && l.cardFailingSince === undefined && prev.cardFailingSince !== undefined ? { cardFailingSince: prev.cardFailingSince } : {}),
+        ...(sameCard && opts?.cardVerified !== true && l.cardFailingSince === undefined && prev.cardFailingSince !== undefined ? { cardFailingSince: prev.cardFailingSince } : {}),
         ...(sameCard && l.cardSeenAt === undefined && prev.cardSeenAt !== undefined ? { cardSeenAt: prev.cardSeenAt } : {}),
       });
       this.save(map);
