@@ -130,8 +130,12 @@ export class ResidentStore {
   /** Serialises load-modify-save across processes sharing the file: an exclusive
    *  lockfile (open 'wx') held for the whole mutator, so a concurrent writer's
    *  update cannot be lost between this load and save. The holder writes a
-   *  random owner token into the lockfile. Release unlinks only a lock whose
-   *  token is exactly its own. Breaking a lock older than the stale bound
+   *  random owner token into the lockfile. Release renames the lockfile
+   *  aside atomically (never a read-compare-unlink on the live path, which
+   *  could delete a successor's lock swapped in between the read and the
+   *  unlink), verifies the token on the renamed file, deletes it only if
+   *  it is still this holder's, and links a successor's lock back into
+   *  place. Breaking a lock older than the stale bound
    *  first renames it aside (one atomic move, so only one breaker wins) and
    *  verifies token and mtime on the renamed file before deleting it; if it
    *  turns out to be a successor's fresh lock taken between the stat and the
@@ -287,12 +291,24 @@ export class ResidentStore {
     } finally {
       if (acquired) {
         try {
-          // Unlink only a lock that is still exactly ours. Anything else
-          // (a successor's token, or an empty file a crashed holder left)
-          // is left alone; the stale bound cleans an orphan up, and a
-          // successor's lock is never ours to delete.
-          if (readFileSync(lock, 'utf8') === token) unlinkSync(lock);
-        } catch { /* already broken as stale, or a successor's lock now */ }
+          // Move the lock aside atomically, then verify what was actually
+          // moved: a read-compare-unlink on the live path races a successor
+          // that broke this lock as stale and took its own between the read
+          // and the unlink, and would delete the successor's lock. The
+          // aside is named like a stale-break aside (rename-time stamp) so
+          // the sweep above cleans it up if this process dies mid-release.
+          const aside = `${lock}.stale-${Date.now()}-${token}`;
+          renameSync(lock, aside);
+          if (readFileSync(aside, 'utf8') === token) {
+            unlinkSync(aside);
+          } else {
+            // A successor's lock: link it back instead of deleting it
+            // (the link can still lose to a third lock created in that
+            // instant — the same residual window as the stale-break).
+            try { linkSync(aside, lock); } catch { /* a third lock won the instant */ }
+            unlinkSync(aside);
+          }
+        } catch { /* already broken as stale and gone, or release raced away */ }
       }
     }
   }

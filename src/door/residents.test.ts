@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DoorLease } from './ledger.js';
@@ -693,6 +693,37 @@ test('the file store breaks a stale lockfile and leaves no lock behind', () => {
   assert.equal(store.removeIfLease(entry(1).homeId, 'lease-2'), false);
   assert.equal(store.removeIfLease(entry(1).homeId, 'lease-1'), true);
   assert.equal(existsSync(lock), false);
+});
+
+test('releasing the lock never deletes a successor\'s lock swapped in during the mutator', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'reslock-'));
+  const file = join(dir, RESIDENTS_FILE);
+  const lock = file + '.lock';
+  const store = new ResidentStore(file);
+  // Simulate a successor that broke this holder's lock as stale (the
+  // mutator ran past the stale bound) and took its own lock before this
+  // holder reached release: the listedAt getter fires inside the mutator,
+  // after the lock is acquired and before it is released. Release must
+  // rename-aside-and-verify, not read-compare-unlink the live path, so
+  // the successor's lock survives release untouched.
+  let swapped = false;
+  const listing = entry(1);
+  Object.defineProperty(listing, 'listedAt', {
+    enumerable: true,
+    get() {
+      if (!swapped) {
+        swapped = true;
+        renameSync(lock, lock + '.broken-by-successor');
+        writeFileSync(lock, 'successor-token');
+      }
+      return 1;
+    },
+  });
+  store.put(listing);
+  assert.equal(swapped, true);
+  assert.equal(store.get(entry(1).homeId)?.leaseId, 'lease-1');
+  assert.equal(readFileSync(lock, 'utf8'), 'successor-token');
+  assert.deepEqual(readdirSync(dir).filter((n) => n.includes('.stale-')), []);
 });
 
 test('a fresh lockfile is another holder\'s: past the short deadline the waiter degrades to unlocked and leaves its owner token untouched', () => {
