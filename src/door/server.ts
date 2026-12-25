@@ -1686,7 +1686,10 @@ export function doorApp(deps: DoorDeps): express.Express {
       if (parsed.payTo !== wallet) return void res.status(422).json({ error: 'card_wallet_mismatch' });
       // Listing again from the same wallet keeps its count and start; a new wallet starts over.
       const prev = residents.store.get(homeId);
-      const same = prev !== undefined && prev.wallet === wallet;
+      // A legacy persisted listing can carry a mixed-case stored wallet
+      // (countTick and put's sameCard already compare case-insensitively),
+      // so the same-wallet check must too, or a relist wipes its age/count.
+      const same = prev !== undefined && typeof prev.wallet === 'string' && prev.wallet.toLowerCase() === wallet;
       // The card was just fetched and validated above, so this write
       // explicitly marks a successful validation: put clears any old
       // cardFailingSince instead of the verified listing inheriting it.

@@ -383,6 +383,23 @@ test('listing again from the same wallet keeps selfPaidHours and listedAt; a new
   });
 });
 
+test('relisting a legacy mixed-case stored wallet from the same wallet keeps listedAt and selfPaidHours', async () => {
+  await withDoor({}, async (d) => {
+    const id = await d.home();
+    assert.equal((await d.list(id)).status, 201);
+    const listedAt = d.store.get(HOME)!.listedAt;
+    assert.equal((await d.tick(id, 24, WALLET)).status, 200);
+    assert.equal(d.store.get(HOME)!.selfPaidHours, 1);
+    // A legacy persisted row can still carry the checksummed spelling.
+    d.store.get(HOME)!.wallet = WALLET;
+    d.clock.t += 6_000;
+    assert.equal((await d.list(id, { category: 'search', wallet: WALLET })).status, 201);
+    assert.equal(d.store.get(HOME)!.listedAt, listedAt);
+    assert.equal(d.store.get(HOME)!.selfPaidHours, 1);
+    assert.equal(d.store.get(HOME)!.wallet, WALLET.toLowerCase());
+  });
+});
+
 test('firstParty holds for a first-party listed wallet after another wallet pays, and for a first-party payer', async () => {
   const firstOf = async (d: Awaited<ReturnType<typeof start>>) => ((await (await d.residents()).json()) as { firstParty: boolean }[])[0]!.firstParty;
   await withDoor({ firstParty: [WALLET.toLowerCase()] }, async (d) => {
