@@ -75,6 +75,9 @@ for (const [name, setup, title, text, pattern] of [
   ['the branch is main', { branch: 'main' }, 'fix: a', body, /branch of your own/],
   ['nothing changed', { files: '' }, 'fix: a', body, /changes nothing/],
   ['a workflow changed', { files: 'src/a.ts\0.github/workflows/ci.yml\0' }, 'fix: a', body, /ci\.yml/],
+  // With --no-renames a workflow renamed out of .github/ lists both names;
+  // the old .github/ path must still refuse the round.
+  ['a workflow renamed out of .github', { files: 'ci.yml\0.github/workflows/ci.yml\0' }, 'fix: a', body, /\.github\/workflows\/ci\.yml/],
   // git quotes non-ASCII paths in plain --name-only output, hiding the .github/ prefix;
   // -z output is raw and NUL-separated, so this name must still be refused.
   ['a workflow with a non-ASCII name changed', { files: 'src/a.ts\0.github/workflows/ci-\u00e9.yml\0' }, 'fix: a', body, /ci-\u00e9\.yml/],
