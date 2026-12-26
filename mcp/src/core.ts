@@ -302,7 +302,12 @@ export async function rent(d: Deps, job: Job, referral?: string | null): Promise
 const iso = (ms: unknown): string => (typeof ms === 'number' && Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 19) + 'Z' : 'unknown');
 const cut = (s: unknown): string => {
   const t = typeof s === 'string' ? s : '';
-  return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters]` : t;
+  if (t.length <= MAX_TEXT) return t;
+  // Never cut inside a surrogate pair: an astral character straddling the cap is
+  // dropped whole and counted with the remainder, not left as a lone high half.
+  const last = t.charCodeAt(MAX_TEXT - 1);
+  const end = last >= 0xd800 && last <= 0xdbff ? MAX_TEXT - 1 : MAX_TEXT;
+  return `${t.slice(0, end)}\n[cut: ${t.length - end} more characters]`;
 };
 
 export interface LeaseView {

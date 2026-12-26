@@ -358,3 +358,22 @@ test('charter_lease shows a Rattle job\'s verdict without the program, and chart
     await d.close();
   }
 });
+
+test('charter_lease never cuts long job output inside a surrogate pair', async () => {
+  const stdout = 'y'.repeat(19_999) + '\u{1F600}' + 'z'.repeat(10);
+  const api = host({
+    status: async () => ({ leaseId: LEASE, state: 'done', createdAt: 1_000, paidIntervals: 1, paidThrough: 31_000, outputParts: 1 }) as unknown as Lease,
+    outputPart: async (_id, part) => ({ part, parts: 1, data: Buffer.from(JSON.stringify({ stdout, stderr: '', exitCode: 0 })).toString('base64') }),
+  });
+  const d = await start({}, api);
+  try {
+    assert.equal((await d.post('/v1/leases', { offerId: OFFER_ID, urls: ['https://example.com'] })).status, 200);
+    const r = await (await d.client()).callTool({ name: 'charter_lease', arguments: { leaseId: LEASE } });
+    assert.equal(isError(r), false, textOf(r));
+    const body = JSON.parse(textOf(r));
+    assert.equal(body.output.stdout, 'y'.repeat(19_999) + '\n[cut: 12 more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]');
+    assert.ok(body.output.stdout.isWellFormed());
+  } finally {
+    await d.close();
+  }
+});

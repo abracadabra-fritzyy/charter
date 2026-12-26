@@ -96,7 +96,12 @@ function doorOf(req: express.Request): Door {
 const errorOf = (r: Answer): string => (typeof r.body?.error === 'string' ? r.body.error.slice(0, 60) : `status ${r.status}`);
 const cut = (s: unknown): string => {
   const t = typeof s === 'string' ? s : s === undefined || s === null ? '' : String(s);
-  return t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}\n[cut: ${t.length - MAX_TEXT} more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]` : t;
+  if (t.length <= MAX_TEXT) return t;
+  // Never cut inside a surrogate pair: an astral character straddling the cap is
+  // dropped whole and counted with the remainder, not left as a lone high half.
+  const last = t.charCodeAt(MAX_TEXT - 1);
+  const end = last >= 0xd800 && last <= 0xdbff ? MAX_TEXT - 1 : MAX_TEXT;
+  return `${t.slice(0, end)}\n[cut: ${t.length - end} more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]`;
 };
 
 /** A finished job's output, decoded: a python job's streams and exit code, a Rattle job's verdict and run without the program, or a fetch job's pages without the screenshots. */
