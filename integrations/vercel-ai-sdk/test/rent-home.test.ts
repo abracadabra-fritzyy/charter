@@ -3,7 +3,7 @@
  * A scripted mock model stands in for the LLM. No network, no payment, no real key.
  */
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { Experimental_StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio';
 import { MockLanguageModelV4 } from 'ai/test';
 import { MODEL_TOOLS, filterModelTools } from '../src/charter-agent.ts';
-import { CHARTER_MCP, charterMcpEnv, main } from '../src/rent-home.ts';
+import { CHARTER_MCP, charterMcpEnv, checkKeyFile, main } from '../src/rent-home.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(HERE, '..');
@@ -329,4 +329,20 @@ test('usage errors exit 2 before charter-mcp starts', async () => {
   const priv = await run({ argv: ['--ssh-public-key-file', join(ROOT, 'package.json')] });
   assert.equal(priv.code, 2);
   assert.match(priv.err, /must be a \.pub file/);
+});
+
+test('a key file in a ..keys folder inside the repository is still inside it', () => {
+  const dir = join(ROOT, '..keys');
+  mkdirSync(dir, { recursive: true });
+  try {
+    const key = join(dir, 'payer.key');
+    writeFileSync(key, 'not a real key\n');
+    assert.throws(() => checkKeyFile({ CHARTER_MCP_KEY_FILE: key }, true), /inside the repository/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  // A key file outside the repository is still taken as named.
+  const outside = join(mkdtempSync(join(tmpdir(), 'charter-key-')), 'payer.key');
+  writeFileSync(outside, 'not a real key\n');
+  assert.equal(checkKeyFile({ CHARTER_MCP_KEY_FILE: outside }, true), outside);
 });
