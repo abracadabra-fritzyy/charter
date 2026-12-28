@@ -36,14 +36,22 @@ function isPublicIPv4(host: string): boolean {
 }
 
 /**
- * Whether a shape-checked hostname can be a public DNS name: dotted, not localhost/.localhost/.local, and
- * not all-numeric-or-hex (an abbreviated IP such as 127.1, or a hex form such as 0x7f.0.0.1, which
- * inet_aton reads as 127.0.0.1). A hex label beside a real name (0x7f.example.com) is still a DNS name. A
- * public name can still resolve to a private address; only the literal cases are visible here.
+ * Whether a shape-checked hostname can be a public DNS name: dotted, not
+ * localhost/.localhost/.local/.internal/home.arpa/.home.arpa, and not all-numeric-or-hex (an
+ * abbreviated IP such as 127.1, or a hex form such as 0x7f.0.0.1, which inet_aton reads as
+ * 127.0.0.1). A hex label beside a real name (0x7f.example.com) is still a DNS name. A public name
+ * can still resolve to a private address; only the literal cases are visible here.
  */
 function isPublicHostname(host: string): boolean {
   const lower = host.toLowerCase();
-  if (lower === 'localhost' || lower.endsWith('.localhost') || lower.endsWith('.local')) return false;
+  if (
+    lower === 'localhost' ||
+    lower === 'home.arpa' ||
+    lower.endsWith('.localhost') ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal') ||
+    lower.endsWith('.home.arpa')
+  ) return false;
   const labels = lower.split('.');
   if (labels.length < 2) return false;
   if (labels.every((l) => /^\d+$/.test(l) || /^0x[0-9a-f]+$/.test(l))) return false;
@@ -93,14 +101,8 @@ export function extraAccess(a: HomeAccess): Pick<HomeAccess, 'onion' | 'http'> {
   if (typeof onion?.host === 'string' && ONION.test(onion.host) && sshLine({ ssh: onion }) !== undefined) {
     out.onion = { host: onion.host, port: onion.port, user: onion.user };
   }
-  const url = a.http?.url;
-  if (typeof url === 'string' && url.startsWith('https://')) {
-    const name = url.slice('https://'.length);
-    if (HOSTNAME.test(name) && name.includes('.') && !name.toLowerCase().endsWith('.anyone')) {
-      const port = a.http?.port;
-      out.http = { url, port: typeof port === 'number' && Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 8080, ...(a.http?.static === true ? { static: true as const } : {}) };
-    }
-  }
+  const http = cleanHttp(a.http);
+  if (http) out.http = http;
   return out;
 }
 
