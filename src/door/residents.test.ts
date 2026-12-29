@@ -795,8 +795,7 @@ test('degrading to unlocked and breaking a stale lock are logged, not silent', (
   }
 });
 
-test('a lock that cannot be opened for a non-EEXIST reason degrades instead of throwing', (t) => {
-  if (typeof process.getuid === 'function' && process.getuid() === 0) return t.skip('root ignores directory permissions');
+test('a lock that cannot be opened for a non-EEXIST reason degrades instead of throwing', { skip: typeof process.getuid === 'function' && process.getuid() === 0 ? 'root ignores directory permissions' : false }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'reslock-'));
   const file = join(dir, RESIDENTS_FILE);
   const store = new ResidentStore(file);
@@ -810,8 +809,7 @@ test('a lock that cannot be opened for a non-EEXIST reason degrades instead of t
   }
 });
 
-test('a lock token write that throws leaves no lock file behind', (t) => {
-  if (process.platform === 'win32') return t.skip('ulimit is POSIX-only');
+test('a lock token write that throws leaves no lock file behind', { skip: process.platform === 'win32' ? 'ulimit is POSIX-only' : false }, () => {
   const dir = mkdtempSync(join(tmpdir(), 'reslock-'));
   const file = join(dir, RESIDENTS_FILE);
   const lock = file + '.lock';
