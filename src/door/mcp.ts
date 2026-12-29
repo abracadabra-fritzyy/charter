@@ -100,8 +100,11 @@ const cut = (s: unknown): string => {
   // Never cut inside a surrogate pair: an astral character straddling the cap is
   // dropped whole and counted with the remainder, not left as a lone high half.
   const last = t.charCodeAt(MAX_TEXT - 1);
+  const prev = t.charCodeAt(MAX_TEXT - 2);
   const end = last >= 0xd800 && last <= 0xdbff ? MAX_TEXT - 1 : MAX_TEXT;
-  return `${t.slice(0, end)}\n[cut: ${t.length - end} more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]`;
+  // A lone low surrogate at the cap (ill-formed input) is replaced whole, never kept.
+  const kept = last >= 0xdc00 && last <= 0xdfff && !(prev >= 0xd800 && prev <= 0xdbff) ? `${t.slice(0, MAX_TEXT - 1)}\uFFFD` : t.slice(0, end);
+  return `${kept}\n[cut: ${t.length - end} more characters; the whole output is at /v1/leases/<leaseId>/output/<part>]`;
 };
 
 /** A finished job's output, decoded: a python job's streams and exit code, a Rattle job's verdict and run without the program, or a fetch job's pages without the screenshots. */
